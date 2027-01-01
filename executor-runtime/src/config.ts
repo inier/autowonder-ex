@@ -157,7 +157,9 @@ export function configFromOptions(
     nodeBinary: options.nodeBinary?.trim() || envValue(env, 'AWCE_NODE_BINARY') || 'node',
     workspaceRoot:
       options.workspaceRoot?.trim() || envValue(env, 'AWCE_WORKSPACE_ROOT') || join(home, '.awce', 'capsules'),
-    maxConcurrent: clampMaxConcurrent(options.maxTasks ?? envValue(env, 'AWCE_MAX_CONCURRENT')),
+    maxConcurrent: clampMaxConcurrent(
+      options.maxTasks ?? envValue(env, 'AWCE_MAX_TASKS') ?? envValue(env, 'AWCE_MAX_CONCURRENT'),
+    ),
     logLevel,
     daemonName: options.name?.trim() || envValue(env, 'AWCE_DAEMON_NAME'),
     memoryMode: options.memoryMode?.trim() || envValue(env, 'AWCE_MEMORY_MODE'),
@@ -195,6 +197,6 @@ Usage:
 
 Environment fallbacks: AWCE_WS_URL, AWCE_EXECUTOR_TOKEN, AWCE_EXECUTOR_ID,
 AWCE_PROVIDER, AWCE_AGENT_BIN, AWCE_AGENT_MODEL, AWCE_REASONING_EFFORT,
-AWCE_WORKSPACE_ROOT, AWCE_MAX_CONCURRENT, AWCE_LOG_LEVEL, AWCE_NODE_BINARY,
+AWCE_WORKSPACE_ROOT, AWCE_MAX_TASKS, AWCE_MAX_CONCURRENT, AWCE_LOG_LEVEL, AWCE_NODE_BINARY,
 WORKBUDDY_CLI_PATH, CODEBUDDY_CLI_PATH.
 `;

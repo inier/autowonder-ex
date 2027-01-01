@@ -83,7 +83,7 @@ node dist/main.js connect --ws-url ws://127.0.0.1:7001/ws/executor \
 | `--provider` | `AWCE_PROVIDER` | `claude`（默认）/`qoder`/`qoder-cn`/`workbuddy` |
 | `--model` | `AWCE_AGENT_MODEL` | 传给 CLI 的 `--model` |
 | `--reasoning-effort` | `AWCE_REASONING_EFFORT` | 推理强度；`workbuddy` 映为 `--effort`，其他 provider 忽略 |
-| `--max-tasks` | `AWCE_MAX_CONCURRENT` | 并发容量，1..50，默认 1 |
+| `--max-tasks` | `AWCE_MAX_TASKS`（兼容 `AWCE_MAX_CONCURRENT`） | 并发容量，1..50，默认 1 |
 | `--workspace-root` | `AWCE_WORKSPACE_ROOT` | 任务包与产物根目录，默认 `~/.awce/capsules` |
 | `--name` | `AWCE_DAEMON_NAME` | daemon 显示名（仅日志） |
 | `--memory-mode` | `AWCE_MEMORY_MODE` | 平台下发值（仅记录） |

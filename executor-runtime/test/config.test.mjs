@@ -92,6 +92,39 @@ test('configFromOptions maps flags and falls back to AWCE_* environment variable
   assert.equal(fromFlags.workspaceRoot, join('/home/tester', '.awce', 'capsules'));
 });
 
+test('configFromOptions uses AWCE_MAX_TASKS when --max-tasks is absent', () => {
+  const base = {
+    AWCE_WS_URL: 'ws://env/ws/executor',
+    AWCE_EXECUTOR_ID: '1',
+    AWCE_EXECUTOR_TOKEN: 'env-token',
+    AWCE_MAX_TASKS: '7',
+  };
+  const config = configFromOptions({ help: false, version: false }, base, { home: '/home/tester' });
+  assert.equal(config.maxConcurrent, 7);
+
+  const clamped = configFromOptions(
+    { help: false, version: false },
+    { ...base, AWCE_MAX_TASKS: '999' },
+    { home: '/home/tester' },
+  );
+  assert.equal(clamped.maxConcurrent, 50);
+});
+
+test('explicit --max-tasks wins over AWCE_MAX_TASKS', () => {
+  const env = {
+    AWCE_WS_URL: 'ws://env/ws/executor',
+    AWCE_EXECUTOR_ID: '1',
+    AWCE_EXECUTOR_TOKEN: 'env-token',
+    AWCE_MAX_TASKS: '7',
+  };
+  const config = configFromOptions(
+    { help: false, version: false, maxTasks: '3' },
+    env,
+    { home: '/home/tester' },
+  );
+  assert.equal(config.maxConcurrent, 3);
+});
+
 test('configFromOptions reports missing connection settings and rejects unknown providers', () => {
   assert.throws(() => configFromOptions({ help: false, version: false }, {}, { home: '/h' }),
     /Missing required environment variable or option: --ws-url/);

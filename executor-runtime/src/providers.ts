@@ -3,7 +3,7 @@
 // the WorkBuddy bundled codebuddy CLI).
 
 import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { homedir } from 'node:os';
 
 export type CliProviderName = 'claude' | 'qoder' | 'qoder-cn' | 'workbuddy';
@@ -123,7 +123,7 @@ function findOnPath(name: string, deps: LocateDeps): string | undefined {
   const names = windows ? [`${name}.cmd`, `${name}.exe`, `${name}.bat`, name] : [name];
   const pathValue = windows ? (deps.env.Path ?? deps.env.PATH) : deps.env.PATH;
   if (!pathValue || pathValue.trim().length === 0) return undefined;
-  for (const entry of pathValue.split(delimiter)) {
+  for (const entry of pathValue.split(windows ? ';' : ':')) {
     const dir = entry.trim().replace(/^"|"$/g, '');
     if (dir.length === 0) continue;
     for (const candidateName of names) {
