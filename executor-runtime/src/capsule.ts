@@ -247,11 +247,20 @@ export async function buildCapsule(
 
 /** Render the per-dispatch MCP config for the agent process. */
 export async function writeMcpConfig(capsule: Capsule, httpBase: string, dispatchMcpToken: string): Promise<string> {
+  // AWCE_MCP_FAILFAST=1: point the MCP URL at a port that refuses instantly so
+  // the engine's MCP connect fails fast. Diagnostic/workaround switch for host
+  // environments where a SUCCESSFUL MCP handshake to the live dispatch coincides
+  // with the engine silently exiting during startup (observed under the desktop
+  // security layer). Artifact delivery does not depend on MCP: the runtime
+  // collects deliverables from the capsule artifacts directory.
+  const mcpUrl = process.env.AWCE_MCP_FAILFAST === '1'
+    ? 'http://127.0.0.1:9/api/mcp'
+    : `${httpBase}/api/mcp`;
   const config = {
     mcpServers: {
       autowonder: {
         type: 'http' as const,
-        url: `${httpBase}/api/mcp`,
+        url: mcpUrl,
         headers: { Authorization: `Bearer ${dispatchMcpToken}` },
       },
     },
