@@ -34,9 +34,13 @@ export async function buildPrompt(capsule: Capsule): Promise<string> {
     ? steps.find((s: { id?: number }) => s.id === sdlc.currentStepId)
     : steps[0];
   if (currentStep) {
+    // The platform serializes the step's instruction as `instruction` (see
+    // capsule sdlc.json); `instructionMd` is kept as a legacy fallback.
+    const instruction = (currentStep as { instruction?: string; instructionMd?: string }).instruction
+      ?? (currentStep as { instructionMd?: string }).instructionMd ?? '';
     parts.push(
       `## Your task for THIS step\nStep: ${currentStep.name ?? 'implement'} (${currentStep.kind ?? ''})\n`
-      + `${currentStep.instructionMd ?? ''}\n`
+      + `${instruction}\n`
       + `${currentStep.checklistJson ? `Checklist: ${typeof currentStep.checklistJson === 'string' ? currentStep.checklistJson : JSON.stringify(currentStep.checklistJson)}\n` : ''}`,
     );
   }

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runAgent } from '../dist/runner.js';
+import { runAgent, sanitizeAgentEnv } from '../dist/runner.js';
 
 /** The WorkBuddy desktop injects CODEBUDDY_FORCE_LITE_WB_BUNDLE into its own env; tests must decide it themselves. */
 function envWithoutLiteBundle(base) {
@@ -121,4 +121,30 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'done',
   assert.equal(result.success, true);
   const recorded = JSON.parse(readFileSync(argsFile, 'utf8'));
   assert.equal(recorded.liteBundle, null);
+});
+
+test('sanitizeAgentEnv strips host-session plumbing but keeps engine essentials', () => {
+  const cleaned = sanitizeAgentEnv({
+    NODE_OPTIONS: '--require=shim.cjs',
+    ELECTRON_RUN_AS_NODE: '1',
+    SANDBOX_CENTER_IPC_ADDRESS: '\\\\.\\pipe\\sandbox',
+    SANDBOX_VFS_WORKER_NODE: 'node.exe',
+    CODEBUDDY_SANDBOX_CENTER_START_MODE: 'connect-only',
+    WBNET_ENGINE_NODE: 'wbnet.exe',
+    WORKBUDDY_STARTUP_PID: '35280',
+    CLAUDE_SESSION_ID: 'session-1',
+    CODEBUDDY_PROJECT_DIR: '/c/project',
+    CODEBUDDY_API_KEY: 'ck_secret',
+    CODEBUDDY_INTERNET_ENVIRONMENT: 'internal',
+    PATH: 'C://bin',
+    TEMP: 'C://Temp',
+  });
+  for (const key of ['NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE', 'SANDBOX_CENTER_IPC_ADDRESS', 'SANDBOX_VFS_WORKER_NODE',
+    'CODEBUDDY_SANDBOX_CENTER_START_MODE', 'WBNET_ENGINE_NODE', 'WORKBUDDY_STARTUP_PID', 'CLAUDE_SESSION_ID', 'CODEBUDDY_PROJECT_DIR']) {
+    assert.equal(key in cleaned, false, `${key} must be stripped`);
+  }
+  assert.equal(cleaned.CODEBUDDY_API_KEY, 'ck_secret');
+  assert.equal(cleaned.CODEBUDDY_INTERNET_ENVIRONMENT, 'internal');
+  assert.equal(cleaned.PATH, 'C://bin');
+  assert.equal(cleaned.TEMP, 'C://Temp');
 });

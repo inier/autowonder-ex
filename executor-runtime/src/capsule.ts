@@ -1,5 +1,6 @@
 // Capsule: download the task package, verify integrity, extract for the runner.
 
+import { appendFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -30,6 +31,23 @@ export interface Capsule {
 }
 
 async function unzipInto(zipBytes: Buffer, targetDir: string): Promise<void> {
+  // Freshly-written archives are occasionally held briefly by antivirus
+  // scanners on Windows (every extractor fails with empty stderr), so retry
+  // the whole tool chain once after a short settle delay.
+  let lastError: unknown;
+  for (let round = 0; round < 2; round++) {
+    try {
+      await unzipIntoOnce(zipBytes, targetDir);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (round === 0) await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('no unzip tool available');
+}
+
+async function unzipIntoOnce(zipBytes: Buffer, targetDir: string): Promise<void> {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
   const run = promisify(execFile);
@@ -58,6 +76,18 @@ async function unzipInto(zipBytes: Buffer, targetDir: string): Promise<void> {
         break;
       } catch (error) {
         lastError = error;
+        const dbg = process.env.AWCE_DEBUG_IO;
+        if (dbg) {
+          const execErr = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: string | number };
+          const detail = error instanceof Error
+            ? `${error.message} code=${execErr.code ?? '?'}\nstdout=${execErr.stdout ?? ''}\nstderr=${execErr.stderr ?? ''}`
+            : String(error);
+          try {
+            appendFileSync(dbg, `[unzip ${attempt.command}] ${detail}\n`);
+            const keepZip = dbg.replace(/\.log$/, '-last-zip.bin');
+            appendFileSync(keepZip, Buffer.concat([Buffer.from(`\n[${new Date().toISOString()}] zip len=${zipBytes.length} head=${zipBytes.subarray(0, 8).toString('hex')}\n`), zipBytes]));
+          } catch { /* ignore */ }
+        }
       }
     }
     if (!extracted) throw lastError instanceof Error ? lastError : new Error('no unzip tool available');

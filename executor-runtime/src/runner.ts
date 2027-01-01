@@ -1,9 +1,9 @@
 // Runner: spawn the selected CLI engine headless against the capsule workspace.
 
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import type { Capsule } from './capsule.js';
 import {
   buildAgentInvocation,
@@ -65,6 +65,60 @@ function workbuddyLiteBundleEnv(command: string, args: readonly string[], nodeBi
   }
 }
 
+/**
+ * Host-session plumbing that must NOT leak into the spawned agent CLI. When the
+ * runtime itself is launched from a WorkBuddy desktop/agent shell, the inherited
+ * environment carries the desktop's sandbox-center runtime kit (a NODE_OPTIONS
+ * --require shim plus IPC handles for the interactive session). A headless CLI
+ * loaded through that shim silently exits 0 within seconds — no stdout, no
+ * stderr — because the shim routes the process into the host's interactive
+ * sandbox context instead of running it standalone. The same applies to desktop
+ * conversation/IDE identity vars. Strip them before spawning the engine.
+ */
+const HOST_SESSION_ENV_KEYS = [
+  'NODE_OPTIONS',
+  'ELECTRON_RUN_AS_NODE',
+  'SANDBOX_CENTER_IPC_ADDRESS',
+  'SANDBOX_CENTER_UID',
+  'SANDBOX_VFS_WORKER_NODE',
+  'CODEBUDDY_SANDBOX_CENTER_START_MODE',
+  'CODEBUDDY_PROJECT_DIR',
+  'CODEBUDDY_SESSION_MAX_ITEMS',
+  'CODEBUDDY_CONVERSATION_REQUEST_ID',
+  'CODEBUDDY_CONVERSATION_MESSAGE_ID',
+  'CODEBUDDY_DISABLE_FORK_SUBAGENT',
+  'CODEBUDDY_CODE_DISABLE_AGENT_TOOL_MODEL',
+  'CODEBUDDY_APPROVAL_MEMORY_GROUPS',
+  'CODEBUDDY_ALWAYS_APPROVAL_OVERRIDES_HOOK_ASK',
+  'CLAUDE_SESSION_ID',
+  'CLAUDE_SESSION_ID_OLD',
+  'WORKBUDDY_STARTUP_PID',
+  'WORKBUDDY_APP_LIFETIME_JOB',
+  'WORKBUDDY_DESKTOP_APP_CONFIG_RESET_PIPE',
+];
+const HOST_SESSION_ENV_PREFIXES = ['SANDBOX_', 'WBNET_', 'CODEBUDDY_SANDBOX_', 'WORKBUDDY_STARTUP_'];
+
+/** Removes host-session plumbing from an environment (returns a new object). */
+export function sanitizeAgentEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const cleaned: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (HOST_SESSION_ENV_KEYS.includes(key)) continue;
+    if (HOST_SESSION_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
+    // The desktop sandbox kit prepends its own stub binaries (node, git, ...)
+    // to PATH; a headless runtime must resolve the real ones instead.
+    if ((key === 'PATH' || key === 'Path') && typeof value === 'string') {
+      const pathKey = key;
+      cleaned[pathKey] = value
+        .split(delimiter)
+        .filter((entry) => !entry.toLowerCase().includes('sandbox-center-runtime-kit'))
+        .join(delimiter);
+      continue;
+    }
+    cleaned[key] = value;
+  }
+  return cleaned;
+}
+
 export async function runAgent(capsule: Capsule, prompt: string, options: RunnerOptions): Promise<RunnerResult> {
   await mkdir(capsule.workspaceDir, { recursive: true });
   await mkdir(join(capsule.artifactsDir, 'deliverables'), { recursive: true });
@@ -98,17 +152,47 @@ export async function runAgent(capsule: Capsule, prompt: string, options: Runner
   return await new Promise<RunnerResult>((resolve) => {
     const baseEnv = options.env ?? process.env;
     const childEnv: NodeJS.ProcessEnv = {
-      ...baseEnv,
+      ...sanitizeAgentEnv(baseEnv),
       NO_COLOR: '1',
+      // The headless engine does not need an interactive shell snapshot; its
+      // warmup can hang indefinitely when the runtime itself was launched from
+      // a desktop agent session (observed: CLI stops right after "Shell
+      // snapshot warmup scheduled", exit 0 with zero I/O minutes later).
+      CODEBUDDY_DISABLE_SHELL_SNAPSHOT: '1',
       ...(options.provider === 'workbuddy' && !baseEnv.CODEBUDDY_FORCE_LITE_WB_BUNDLE
         ? workbuddyLiteBundleEnv(command, args, options.nodeBinary)
         : {}),
     };
-    const child = spawn(command, args, {
+    // When the engine is launched through a bare "node" command, resolve it to
+    // the exact interpreter hosting this runtime: a bare "node" would go through
+    // PATH, which a desktop-launched runtime may point at the sandbox shim stubs
+    // (silent exit-0, no I/O) instead of a real node binary.
+    const spawnCommand = command === 'node' ? process.execPath : command;
+    const child = spawn(spawnCommand, args, {
       cwd: capsule.root, // agent works inside the capsule; deliverables under artifacts/
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+
+    // Optional raw I/O dump (AWCE_DEBUG_IO=<file>): records the exact argv, an
+    // env summary and the untouched stdout/stderr of the engine. Used to
+    // diagnose silent engine exits; never enabled by default.
+    const debugIoPath = baseEnv.AWCE_DEBUG_IO;
+    if (debugIoPath) {
+      const dbg = (line: string) => { try { appendFileSync(debugIoPath, line + '\n'); } catch { /* ignore */ } };
+      dbg(`[${new Date().toISOString()}] spawn command=${spawnCommand}`);
+      dbg(`[${new Date().toISOString()}] argv=${JSON.stringify(args).slice(0, 2000)}`);
+      dbg(`[${new Date().toISOString()}] env key-flags: apiKey=${Boolean(childEnv.CODEBUDDY_API_KEY)} internal=${childEnv.CODEBUDDY_INTERNET_ENVIRONMENT ?? '-'} lite=${childEnv.CODEBUDDY_FORCE_LITE_WB_BUNDLE ?? '-'} mcpCfgEnv=${Boolean(childEnv.CODEBUDDY_MCP_CONFIG)} pathLen=${(childEnv.PATH ?? childEnv.Path ?? '').length}`);
+      const dump: Record<string, string | undefined> = {};
+      for (const k of Object.keys(childEnv)) {
+        dump[k] = /TOKEN|SECRET|API_KEY/.test(k) ? '<redacted>' : childEnv[k];
+      }
+      dbg(`envdump=${JSON.stringify(dump).slice(0, 8000)}`);
+      child.stdout.on('data', (c: Buffer) => dbg(`[stdout+${Date.now() % 100000}] ${JSON.stringify(c.toString('utf8')).slice(0, 1500)}`));
+      child.stderr.on('data', (c: Buffer) => dbg(`[stderr+${Date.now() % 100000}] ${JSON.stringify(c.toString('utf8')).slice(0, 800)}`));
+      child.on('close', (c) => dbg(`[${new Date().toISOString()}] close exit=${c}`));
+      child.on('error', (e) => dbg(`[${new Date().toISOString()}] error ${e.message}`));
+    }
 
     let stdout = '';          // raw fallback when no parsable result event
     let stderr = '';
@@ -177,7 +261,15 @@ export async function runAgent(capsule: Capsule, prompt: string, options: Runner
       for (const line of lines) consumeLine(line);
     });
     child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
+      const text = chunk.toString('utf8');
+      stderr += text;
+      // Surface engine stderr early: startup failures (auth, bad flags, node
+      // crashes) otherwise stay invisible until close, since a crashed engine
+      // often exits 0 with no stdout at all.
+      if (text.trim() && Date.now() - lastProgressAt > 5_000) {
+        lastProgressAt = Date.now();
+        options.onProgress(`agent.stderr ${text.trim().slice(0, 160).replace(/\s+/g, ' ')}`);
+      }
     });
     child.on('error', (error) => {
       clearTimeout(timer);
@@ -194,9 +286,12 @@ export async function runAgent(capsule: Capsule, prompt: string, options: Runner
       }
       if (code === 0 && !resultIsError) {
         options.onProgress(`agent.finished exit=0 duration=${durationS}s session=${sessionId ?? '?'}`);
+        const summaryText = (resultText ?? stdout.trim()).slice(0, 2000);
         resolve({
           success: true,
-          summary: (resultText ?? stdout.trim() ?? '').slice(0, 2000) || 'agent completed with no output',
+          summary: summaryText
+            || (stderr.trim() ? `agent completed with no stdout; stderr: ${stderr.trim().slice(0, 600)}` : '')
+            || 'agent completed with no output',
           error: undefined,
           sessionId,
           paused: false,
