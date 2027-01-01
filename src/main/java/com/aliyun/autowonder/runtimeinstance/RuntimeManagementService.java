@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.runtimeinstance;
 
+import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.executor.*;
 import com.aliyun.autowonder.executor.dto.CreateExecutorRequest;
 import com.aliyun.autowonder.agent.AgentDao;
@@ -392,6 +393,8 @@ public class RuntimeManagementService {
         var row=instances.lockById(actor.tenantId(),id);
         if(row==null || "DELETED".equals(row.getLifecycleState()) || !Objects.equals(row.getWorkspaceAuthorization(),Long.toString(actor.workspaceId()))) throw new SecurityException("instance not authorized");
         String kind=ExecutorLaunchOptionsService.requireCreatableClientKind(request.executor().getClientKind(),com.aliyun.autowonder.common.error.ErrorCode.EXECUTOR_CLIENT_KIND_INVALID);
+        if (!"QODER_CLI".equals(kind) && !"QODER_CN_CLI".equals(kind))
+            throw new BizException(com.aliyun.autowonder.common.error.ErrorCode.EXECUTOR_CLIENT_KIND_INVALID);
         request.executor().setClientKind(kind);
         String requestHash;
         try { requestHash=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(new ObjectMapper().writeValueAsBytes(request.executor()))); } catch(java.io.IOException | java.security.GeneralSecurityException e) { throw new IllegalArgumentException("invalid binding request",e); }

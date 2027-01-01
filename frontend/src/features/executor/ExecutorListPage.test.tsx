@@ -143,7 +143,7 @@ describe('ExecutorListPage', () => {
     renderPage(); await expandAgentGroup(user, 'A（未编队）');
     expect(screen.getByText('Qoder Cloud Agent（国际版）')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '启动命令' })).not.toBeInTheDocument();
-    expect(CREATABLE_CLIENT_KINDS.map(k => k.value)).toEqual(['QODER_CN_CLI', 'QODER_CLI']);
+    expect(CREATABLE_CLIENT_KINDS.map(k => k.value)).toEqual(['QODER_CN_CLI', 'QODER_CLI', 'WORKBUDDY_CLI']);
   });
   it('shows the localized cloud-auto model label for QCA instead of the raw auto id', async () => {
     const user = userEvent.setup();
@@ -378,6 +378,32 @@ describe('ExecutorListPage', () => {
     await act(async () => { await user.click(within(dialog).getByRole('button', { name: 'OK' })); });
     await screen.findByText('Executor created');
     expect(created).toEqual({ name: '<b>我的机器</b>', clientKind: 'QODER_CN_CLI', memoryMode: 'provider-local', maxConcurrentDispatches: 5, model: 'ultimate', reasoningEffort: 'low', contextWindow: '1000000' });
+  }, 15_000);
+
+  it('creates a WorkBuddy CLI executor without submitting Qoder model fields', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const user = userEvent.setup();
+    let created: Record<string, unknown> | undefined;
+    server.use(
+      mockSameNameAgents(), ...mockSquadApis(), mockEmptyExecutors(),
+      http.post('/api/agents/40170/executors', async ({ request }) => {
+        created = await request.json() as Record<string, unknown>;
+        return HttpResponse.json({ success: true, data: { id: 20001, agentId: 40170, ...created, token: 'unchanged-token', configVersion: 1 } });
+      }),
+    );
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: /新建执行器/ }));
+    const dialog = await findModalByTitle('新建执行器');
+    await user.type(within(dialog).getByLabelText('执行器名称'), 'workbuddy-machine');
+    await user.click(within(dialog).getByRole('combobox', { name: '归属 Agent' }));
+    await user.click(await screen.findByText('全栈开发（开发+评审双人组）'));
+    await user.click(within(dialog).getByRole('button', { name: 'WorkBuddy CLI' }));
+    expect(within(dialog).queryByText('Qoder 模型')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'OK' }));
+    await waitFor(() => expect(created).toBeDefined());
+    expect(created).toEqual({
+      name: 'workbuddy-machine', clientKind: 'WORKBUDDY_CLI', memoryMode: 'platform', maxConcurrentDispatches: 10,
+    });
   }, 15_000);
 
   it('bounds create concurrency through keyboard arrows without spinner controls', async () => {
@@ -1369,11 +1395,11 @@ describe('ExecutorListPage', () => {
     expect(isClientKindMissing('CLAUDE_CODE')).toBe(false);
   });
 
-  it('restricts creatable client kinds to the two Qoder CLIs', () => {
-    expect(CREATABLE_CLIENT_KINDS.map((kind) => kind.value)).toEqual(['QODER_CN_CLI', 'QODER_CLI']);
+  it('offers the Qoder family and WorkBuddy CLI as creatable client kinds', () => {
+    expect(CREATABLE_CLIENT_KINDS.map((kind) => kind.value)).toEqual(['QODER_CN_CLI', 'QODER_CLI', 'WORKBUDDY_CLI']);
   });
 
-  it('offers only Qoder kinds in the create modal while the list keeps rendering legacy kinds', async () => {
+  it('offers the Qoder family and WorkBuddy CLI in the create modal while the list keeps rendering legacy kinds', async () => {
     const user = userEvent.setup();
     server.use(
       http.get('/api/agents', () => HttpResponse.json({
@@ -1395,6 +1421,7 @@ describe('ExecutorListPage', () => {
     const createDialog = screen.getByRole('dialog', { name: '新建执行器' });
     expect(within(createDialog).getByText('Qoder CLI')).toBeInTheDocument();
     expect(within(createDialog).getByText('Qoder CLI CN')).toBeInTheDocument();
+    expect(within(createDialog).getByText('WorkBuddy CLI')).toBeInTheDocument();
     expect(within(createDialog).queryByText('Claude Code')).not.toBeInTheDocument();
     expect(within(createDialog).queryByText('Codex CLI')).not.toBeInTheDocument();
     expect(within(createDialog).queryByText('Cursor CLI')).not.toBeInTheDocument();

@@ -134,7 +134,7 @@ class ExecutorLaunchOptionsServiceTest {
             BizException ex = assertThrows(BizException.class, () -> service.launchOptions(WORKSPACE, clientKind),
                     String.valueOf(clientKind));
             assertEquals("27003", ex.getCode(), String.valueOf(clientKind));
-            assertTrue(ex.getMessage().contains("clientKind 仅支持 QODER_CLI/QODER_CN_CLI"), ex.getMessage());
+            assertTrue(ex.getMessage().contains("clientKind 仅支持 QODER_CLI/QODER_CN_CLI/WORKBUDDY_CLI"), ex.getMessage());
         }
         verify(modelCatalogService, never()).read(anyLong(), anyString());
     }
@@ -154,13 +154,36 @@ class ExecutorLaunchOptionsServiceTest {
     }
 
     @Test
-    void creatableClientKindsExposeOnlyTheQoderCliFamily() {
-        assertEquals(List.of("QODER_CLI", "QODER_CN_CLI"), ExecutorLaunchOptionsService.creatableClientKindValues());
-        assertEquals(List.of("Qoder CLI", "Qoder CLI CN"),
+    void creatableClientKindsExposeQoderFamilyAndWorkBuddyCli() {
+        assertEquals(List.of("QODER_CLI", "QODER_CN_CLI", "WORKBUDDY_CLI"),
+                ExecutorLaunchOptionsService.creatableClientKindValues());
+        assertEquals(List.of("Qoder CLI", "Qoder CLI CN", "WorkBuddy CLI"),
                 ExecutorLaunchOptionsService.creatableClientKinds().stream()
                         .map(SelectOptionVO::getLabel).toList());
         assertEquals("国际版 Qoder CLI 执行器",
                 ExecutorLaunchOptionsService.creatableClientKinds().get(0).getDescription());
+        assertEquals("WorkBuddy CLI 执行器",
+                ExecutorLaunchOptionsService.creatableClientKinds().get(2).getDescription());
+    }
+
+    @Test
+    void workBuddyLaunchOptionsExposeNoModelCatalogAndKeepPlatformDefaults() {
+        ExecutorLaunchOptionsVO vo = service.launchOptions(WORKSPACE, "workbuddy_cli");
+
+        assertEquals("WORKBUDDY_CLI", vo.getClientKind());
+        assertEquals("workbuddy", vo.getProvider());
+        assertTrue(vo.getModels().isEmpty());
+        assertTrue(vo.getReasoningEfforts().isEmpty());
+        assertTrue(vo.getContextWindows().isEmpty());
+        assertNull(vo.getDefaultModel());
+        assertNull(vo.getDefaultCreateModel());
+        assertNull(vo.getDefaultReasoningEffort());
+        assertNull(vo.getDefaultContextWindow());
+        assertEquals("platform", vo.getDefaultMemoryMode());
+        assertEquals(List.of("platform", "provider-local", "none"),
+                values(vo.getMemoryModes()));
+        assertNull(vo.getModelCatalogLastSuccessfulAt());
+        verify(modelCatalogService, never()).read(anyLong(), anyString());
     }
 
     @Test
@@ -176,6 +199,8 @@ class ExecutorLaunchOptionsServiceTest {
     void resolveProviderMapsEveryKnownClientKind() {
         assertEquals("qoder", ExecutorLaunchOptionsService.resolveProvider("QODER_CLI"));
         assertEquals("qodercn", ExecutorLaunchOptionsService.resolveProvider("QODER_CN_CLI"));
+        assertEquals("workbuddy", ExecutorLaunchOptionsService.resolveProvider("WORKBUDDY_CLI"));
+        assertEquals("workbuddy", ExecutorLaunchOptionsService.resolveProvider(" workbuddy_cli "));
         assertEquals("claude", ExecutorLaunchOptionsService.resolveProvider("CLAUDE_CODE"));
         assertEquals("codex", ExecutorLaunchOptionsService.resolveProvider("CODEX_CLI"));
         assertEquals("cursor", ExecutorLaunchOptionsService.resolveProvider("CURSOR_CLI"));
@@ -189,15 +214,18 @@ class ExecutorLaunchOptionsServiceTest {
         assertNull(ExecutorLaunchOptionsService.canonicalClientKind("QODER_WEB"));
         assertNull(ExecutorLaunchOptionsService.canonicalClientKind(null));
         assertTrue(ExecutorLaunchOptionsService.isCreatableClientKind("Qoder_Cn_Cli"));
+        assertTrue(ExecutorLaunchOptionsService.isCreatableClientKind("workbuddy_cli"));
         assertFalse(ExecutorLaunchOptionsService.isCreatableClientKind("CLAUDE_CODE"));
         assertTrue(ExecutorLaunchOptionsService.isQoderFamily("qoder"));
         assertTrue(ExecutorLaunchOptionsService.isQoderFamily("qodercn"));
         assertFalse(ExecutorLaunchOptionsService.isQoderFamily("claude"));
+        assertFalse(ExecutorLaunchOptionsService.isQoderFamily("workbuddy"));
     }
 
     @Test
     void modelsReturnsNothingForProvidersWithoutAModelCatalog() {
         assertEquals(List.of(), service.models(WORKSPACE, "claude"));
+        assertEquals(List.of(), service.models(WORKSPACE, "workbuddy"));
         verify(modelCatalogService, never()).read(anyLong(), anyString());
     }
 

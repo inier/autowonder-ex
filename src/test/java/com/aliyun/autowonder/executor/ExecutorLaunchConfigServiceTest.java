@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -956,4 +957,48 @@ class ExecutorLaunchConfigServiceTest {
         assertEquals("keep",root.path("customFlag").asText()); assertFalse(root.has("maxConcurrentDispatches"));
         assertFalse(root.has("model"));
     }
+    @Test
+    void resolveForCreate_keepsOnlyMemoryAndConcurrencyForWorkBuddyCli() {
+        ExecutorLaunchConfigService.LaunchConfig config =
+                service.resolveForCreate(TENANT, create("WORKBUDDY_CLI", "provider-local", "whatever-model", "high", "400000"));
+
+        assertEquals("provider-local", config.memoryMode);
+        assertEquals(10, config.maxConcurrentDispatches);
+        assertNull(config.model);
+        assertNull(config.reasoningEffort);
+        assertNull(config.contextWindow);
+        verifyNoInteractions(modelCatalogService);
+    }
+
+    @Test
+    void requireCompleteConfig_acceptsAWorkBuddyExecutorWithOnlyMemoryConfigured() {
+        ExecutorDO executor = new ExecutorDO();
+        executor.setId(9L);
+        executor.setTenantId(TENANT);
+        executor.setClientKind("WORKBUDDY_CLI");
+        executor.setLaunchConfig("{\"memoryMode\":\"platform\",\"maxConcurrentDispatches\":10}");
+        executor.setConfigVersion(1);
+        when(executorDao.findById(9L)).thenReturn(executor);
+
+        ExecutorLaunchConfigService.LaunchConfig config = service.requireCompleteConfig(9L, TENANT);
+
+        assertEquals("platform", config.memoryMode);
+        assertNull(config.model);
+        verifyNoInteractions(modelCatalogService);
+    }
+
+    @Test
+    void requireCompleteConfig_rejectsAWorkBuddyExecutorWithoutMemoryMode() {
+        ExecutorDO executor = new ExecutorDO();
+        executor.setId(9L);
+        executor.setTenantId(TENANT);
+        executor.setClientKind("WORKBUDDY_CLI");
+        executor.setLaunchConfig("{}");
+        executor.setConfigVersion(1);
+        when(executorDao.findById(9L)).thenReturn(executor);
+
+        BizException ex = assertThrows(BizException.class, () -> service.requireCompleteConfig(9L, TENANT));
+        assertEquals("17007", ex.getCode());
+    }
+
 }

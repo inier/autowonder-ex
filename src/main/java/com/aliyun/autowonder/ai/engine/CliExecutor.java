@@ -13,8 +13,13 @@ import org.springframework.stereotype.Component;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -27,7 +32,10 @@ public class CliExecutor {
     private static final Logger log = LoggerFactory.getLogger(CliExecutor.class);
     private static final Pattern JSON_BLOCK = Pattern.compile("```json\\s*\\n([\\s\\S]*?)\\n```");
 
+    private final CliProvider provider;
     private final String cliBinary;
+    private final String cliModel;
+    private final String nodeBinary;
     private final int timeoutSeconds;
     private final String launchMode;
     private final String shellBinary;
@@ -38,15 +46,22 @@ public class CliExecutor {
 
     @Autowired
     public CliExecutor(
-            @Value("${autowonder.ai.cli-binary:claude}") String cliBinary,
+            @Value("${autowonder.ai.cli-provider:}") String cliProvider,
+            @Value("${autowonder.ai.cli-binary:}") String cliBinary,
+            @Value("${autowonder.ai.cli-model:}") String cliModel,
             @Value("${autowonder.ai.cli-timeout-sec:300}") int timeoutSeconds,
             @Value("${autowonder.ai.cli-launch-mode:direct}") String launchMode,
             @Value("${autowonder.ai.cli-shell:/bin/bash}") String shellBinary,
+            @Value("${autowonder.ai.workbuddy-cli-path:}") String workbuddyCliPath,
+            @Value("${autowonder.ai.node-binary:node}") String nodeBinary,
             @Value("${autowonder.ai.anthropic-api-key:}") String anthropicApiKey,
             @Value("${autowonder.ai.anthropic-auth-token:}") String anthropicAuthToken,
             @Value("${autowonder.ai.anthropic-base-url:}") String anthropicBaseUrl,
             @Value("${autowonder.ai.anthropic-model:}") String anthropicModel) {
-        this.cliBinary = cliBinary;
+        this.provider = resolveProvider(cliProvider, cliBinary);
+        this.cliBinary = resolveBinary(this.provider, cliBinary, workbuddyCliPath);
+        this.cliModel = normalize(cliModel);
+        this.nodeBinary = normalize(nodeBinary) == null ? "node" : nodeBinary.trim();
         this.timeoutSeconds = timeoutSeconds;
         this.launchMode = launchMode;
         this.shellBinary = shellBinary;
@@ -54,14 +69,61 @@ public class CliExecutor {
         this.anthropicAuthToken = anthropicAuthToken;
         this.anthropicBaseUrl = anthropicBaseUrl;
         this.anthropicModel = anthropicModel;
+        log.info("CLI executor configured provider={} binary={} model={}",
+                this.provider.propertyValue(), this.cliBinary, this.cliModel == null ? "<provider-default>" : this.cliModel);
+    }
+
+    CliExecutor(String cliProvider, String cliBinary, String cliModel, int timeoutSeconds, String launchMode,
+            String shellBinary, String workbuddyCliPath, String nodeBinary) {
+        this(cliProvider, cliBinary, cliModel, timeoutSeconds, launchMode, shellBinary, workbuddyCliPath, nodeBinary,
+                "", "", "", "");
     }
 
     CliExecutor(String cliBinary, int timeoutSeconds) {
-        this(cliBinary, timeoutSeconds, "direct", "/bin/bash");
+        this(null, cliBinary, null, timeoutSeconds, "direct", "/bin/bash", null, "node", "", "", "", "");
     }
 
     CliExecutor(String cliBinary, int timeoutSeconds, String launchMode, String shellBinary) {
-        this(cliBinary, timeoutSeconds, launchMode, shellBinary, "", "", "", "");
+        this(null, cliBinary, null, timeoutSeconds, launchMode, shellBinary, null, "node", "", "", "", "");
+    }
+
+    CliProvider provider() {
+        return provider;
+    }
+
+    String resolvedBinary() {
+        return cliBinary;
+    }
+
+    private static CliProvider resolveProvider(String configuredProvider, String configuredBinary) {
+        CliProvider parsed = CliProvider.parse(configuredProvider);
+        return parsed != null ? parsed : CliProvider.inferFromBinary(configuredBinary);
+    }
+
+    private static String resolveBinary(CliProvider provider, String configuredBinary, String workbuddyCliPath) {
+        if (configuredBinary != null && !configuredBinary.isBlank()) {
+            return configuredBinary.trim();
+        }
+        if (provider == CliProvider.WORKBUDDY) {
+            return WorkBuddyCliLocator.locate(workbuddyCliPath, System.getenv(), System.getProperty("os.name", ""),
+                    homeDir(), localAppDataDir());
+        }
+        return provider.defaultBinary();
+    }
+
+    private static Path homeDir() {
+        String home = System.getProperty("user.home");
+        return home == null || home.isBlank() ? null : Paths.get(home);
+    }
+
+    private static Path localAppDataDir() {
+        Map<String, String> env = System.getenv();
+        String value = env.get("LOCALAPPDATA");
+        return value == null || value.isBlank() ? null : Paths.get(value);
+    }
+
+    private static String normalize(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     public CliResult execute(String prompt, String cliSessionRef, String workDir,
@@ -85,10 +147,12 @@ public class CliExecutor {
             setEnvIfPresent(pb, "ANTHROPIC_AUTH_TOKEN", anthropicAuthToken);
             setEnvIfPresent(pb, "ANTHROPIC_BASE_URL", anthropicBaseUrl);
             setEnvIfPresent(pb, "ANTHROPIC_MODEL", anthropicModel);
-            pb.environment().put("HOME", workDir);
-            log.info("CLI env ANTHROPIC_API_KEY={} ANTHROPIC_AUTH_TOKEN={} ANTHROPIC_BASE_URL={} ANTHROPIC_MODEL={} HOME={}",
-                    mask(anthropicApiKey), mask(anthropicAuthToken),
-                    anthropicBaseUrl, anthropicModel, workDir);
+            if (provider.isolatesHome()) {
+                pb.environment().put("HOME", workDir);
+            }
+            log.info("CLI env provider={} ANTHROPIC_API_KEY={} ANTHROPIC_AUTH_TOKEN={} ANTHROPIC_BASE_URL={} ANTHROPIC_MODEL={} HOME={}",
+                    provider.propertyValue(), mask(anthropicApiKey), mask(anthropicAuthToken),
+                    anthropicBaseUrl, anthropicModel, provider.isolatesHome() ? workDir : System.getenv("HOME"));
 
             Process process = pb.start();
             log.info("CLI process started pid={} timeout={}s", process.pid(), timeoutSeconds);
@@ -142,20 +206,23 @@ public class CliExecutor {
 
     public List<String> buildCommand(String prompt, String cliSessionRef, String workDir,
             String allowedTools, String systemPrompt) {
-        List<String> cliArgs = new ArrayList<>();
-        cliArgs.add(cliBinary);
+        List<String> cliArgs = new ArrayList<>(commandPrefix());
         cliArgs.add("-p");
         cliArgs.add(prompt);
         cliArgs.add("--output-format");
         cliArgs.add("stream-json");
         cliArgs.add("--verbose");
+        if (provider.supportsModelFlag() && cliModel != null) {
+            cliArgs.add("--model");
+            cliArgs.add(cliModel);
+        }
 
         if (cliSessionRef != null && !cliSessionRef.isBlank()) {
             cliArgs.add("--resume");
             cliArgs.add(cliSessionRef);
         }
         if (allowedTools != null) {
-            cliArgs.add("--allowedTools");
+            cliArgs.add(provider.allowedToolsFlag());
             cliArgs.add(allowedTools);
         }
         if (systemPrompt != null && !systemPrompt.isBlank()) {
@@ -167,6 +234,52 @@ public class CliExecutor {
             return cliArgs;
         }
         return List.of(shellBinary, "-c", toShellCommand(cliArgs) + " < /dev/null");
+    }
+
+    /**
+     * Node shebang scripts (notably WorkBuddy's bundled {@code bin/codebuddy}) and Windows batch shims (.cmd/.bat)
+     * cannot be executed directly by ProcessBuilder on Windows; prefix them with their interpreter.
+     */
+    private List<String> commandPrefix() {
+        List<String> prefix = new ArrayList<>();
+        if (isNodeScript(cliBinary)) {
+            prefix.add(nodeBinary);
+            prefix.add(cliBinary);
+        } else if (isWindowsBatch(cliBinary)) {
+            prefix.add("cmd");
+            prefix.add("/c");
+            prefix.add(cliBinary);
+        } else {
+            prefix.add(cliBinary);
+        }
+        return prefix;
+    }
+
+    private static boolean isNodeScript(String binary) {
+        String lower = binary.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
+            return true;
+        }
+        if (lower.endsWith(".exe") || lower.endsWith(".cmd") || lower.endsWith(".bat") || lower.endsWith(".ps1")) {
+            return false;
+        }
+        try {
+            Path path = Paths.get(binary);
+            if (!Files.isRegularFile(path)) {
+                return false;
+            }
+            try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+                String firstLine = reader.readLine();
+                return firstLine != null && firstLine.startsWith("#!") && firstLine.toLowerCase(Locale.ROOT).contains("node");
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isWindowsBatch(String binary) {
+        String lower = binary.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".cmd") || lower.endsWith(".bat");
     }
 
     private static String toShellCommand(List<String> args) {

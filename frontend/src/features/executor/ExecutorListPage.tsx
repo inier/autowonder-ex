@@ -55,6 +55,7 @@ import './ExecutorListPage.css';
 const CLIENT_KINDS: { value: string; label: string; color: string; icon: ReactNode }[] = [
   { value: 'QODER_CN_CLI', label: 'Qoder CLI CN', color: 'var(--aw-accent-text)', icon: <AwStrokeIcon name="code" size={18} /> },
   { value: 'QODER_CLI', label: 'Qoder CLI', color: 'var(--aw-accent-text)', icon: <AwStrokeIcon name="code" size={18} /> },
+  { value: 'WORKBUDDY_CLI', label: i18n.t('executor:clientKindWorkbuddy'), color: 'var(--aw-accent-text)', icon: <RobotHeadIcon aria-hidden="true" /> },
   { value: 'CLAUDE_CODE', label: 'Claude Code', color: '#d4380d', icon: <RobotHeadIcon aria-hidden="true" /> },
   { value: 'CODEX_CLI', label: 'Codex CLI', color: '#13a8a8', icon: <CodeSandboxOutlined aria-hidden="true" /> },
   { value: 'CURSOR_CLI', label: 'Cursor CLI', color: 'var(--aw-text)', icon: <CodeSandboxOutlined aria-hidden="true" /> },
@@ -66,13 +67,21 @@ export function isQoderClientKind(kind?: string | null): boolean {
   return kind === 'QODER_CLI' || kind === 'QODER_CN_CLI';
 }
 
+export function isWorkbuddyClientKind(kind?: string | null): boolean {
+  return kind === 'WORKBUDDY_CLI';
+}
+
+export function isCreatableClientKind(kind?: string | null): boolean {
+  return isQoderClientKind(kind) || isWorkbuddyClientKind(kind);
+}
+
 // 0.8 及更早版本创建的执行器 client_kind 可为 NULL/空白（历史数据），这类执行器需要先补齐类型
 export function isClientKindMissing(kind?: string | null): boolean {
   return !kind || !kind.trim();
 }
 
-// 新建执行器仅开放 Qoder 系执行器，其余类型在列表中仍正常展示
-export const CREATABLE_CLIENT_KINDS = CLIENT_KINDS.filter((k) => isQoderClientKind(k.value));
+// 新建执行器开放 Qoder 系与 WorkBuddy CLI，其余历史类型在列表中仍正常展示
+export const CREATABLE_CLIENT_KINDS = CLIENT_KINDS.filter((k) => isCreatableClientKind(k.value));
 
 const EXECUTORS_VIEW_STORAGE_KEY = 'autowonder.executors.view';
 const EXECUTORS_VIEW_OPTIONS = ['agent', 'squad'] as const;
@@ -785,8 +794,12 @@ export function ExecutorListPage() {
       } catch {
         return;
       }
-      if (!isQoderClientKind(values.clientKind)) return;
-      createMut.mutate(values);
+      if (!isCreatableClientKind(values.clientKind)) return;
+      // WorkBuddy CLI uses its own model defaults; only the Qoder family submits catalog-backed model fields.
+      createMut.mutate(isQoderClientKind(values.clientKind) ? values : {
+        agentId: values.agentId, name: values.name, clientKind: values.clientKind,
+        memoryMode: values.memoryMode, maxConcurrentDispatches: values.maxConcurrentDispatches,
+      });
     }, 'EXECUTOR');
   };
 

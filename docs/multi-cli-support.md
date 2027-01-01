@@ -1,0 +1,95 @@
+# 多 CLI 支持说明（Qoder CLI / WorkBuddy CLI）
+
+本次扩展在保留 Qoder CLI 现有行为不变的前提下，让平台侧支持 WorkBuddy CLI（WorkBuddy 安装目录内置的
+`codebuddy` CLI）。改动分为两层：
+
+1. **执行器（dispatch 任务）**：新增客户端类型 `WORKBUDDY_CLI` / provider `workbuddy`，平台可创建该类型执行器、
+   保存启动配置并生成启动命令。执行器 runtime 需要支持 `--provider workbuddy` 后即可端到端执行任务。
+2. **平台内置 `CliExecutor`（平台自身的 AI 辅助功能调用本地 CLI）**：从只支持 `claude` 扩展为可配置
+   `claude` / `qoder` / `qoder-cn` / `workbuddy`。
+
+## 1. 执行器客户端类型
+
+| clientKind | provider | 说明 |
+|---|---|---|
+| `QODER_CLI` | `qoder` | 国际版 Qoder CLI，行为保持不变（模型目录、reasoning/context 参数、官方 runtime 命令） |
+| `QODER_CN_CLI` | `qodercn` | 国内版 Qoder CLI，行为保持不变 |
+| `WORKBUDDY_CLI` | `workbuddy` | WorkBuddy CLI（内置 `codebuddy`） |
+
+`WORKBUDDY_CLI` 的启动配置只保存 `memoryMode`、`maxConcurrentDispatches`、`runtimeVersion`、`workspaceRoot`、
+`daemonName`、`debug`；不提交 Qoder 专属的 `model` / `reasoningEffort` / `contextWindow`，也不查询 Qoder 模型目录。
+
+生成的启动命令沿用同一 runtime 包，provider 为 `workbuddy`：
+
+```bash
+npx -y @alicloud/autowonder@<runtimeVersion> connect \
+  --ws-url wss://<host>/ws/executor \
+  --token <executor-token> \
+  --executor-id <id> \
+  --provider workbuddy \
+  --memory-mode platform \
+  --max-tasks 10
+```
+
+> 说明：当前官方 runtime（`@alicloud/autowonder` 的 launcher 与闭源 Go daemon）只接受 `qoder` / `qodercn`。
+> 要真正用 WorkBuddy CLI 执行任务，需要 runtime 侧放开 provider 校验并以 headless 模式拉起 WorkBuddy 内置
+> `codebuddy` CLI。
+
+### WorkBuddy CLI 位置
+
+WorkBuddy 桌面端内置 Claude Code 协议兼容的 CLI，默认不在 PATH 上：
+
+- Windows：`%LOCALAPPDATA%\Programs\WorkBuddy\versions\<version>\resources\app.asar.unpacked\cli\bin\codebuddy`
+- macOS：`/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy`
+
+该入口是带 `#!/usr/bin/env node` 的脚本，Windows 下需要通过 `node <path>` 启动。已确认其支持的关键参数：
+`-p`、`--output-format stream-json`、`--verbose`、`--mcp-config`、`--allowedTools`、`--permission-mode`、
+`--resume`、`--model`、`--append-system-prompt`、`--session-id`。
+
+MCP 工具 `autowonder.list_executor_client_kinds`、`autowonder.create_executor`、
+`autowonder.get_executor_launch_options` 与 `autowonder.update_executor_launch_config` 的 `clientKind`
+枚举同步包含 `WORKBUDDY_CLI`；`get_executor_launch_options` 对 `WORKBUDDY_CLI` 返回空的模型列表与空模型默认值。
+
+## 2. 平台内置 CliExecutor
+
+配置项（均可选，未配置时保持原有 `claude` 行为）：
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `autowonder.ai.cli-provider` | 由 `cli-binary` 推断，否则 `claude` | `claude`、`qoder`、`qoder-cn`、`workbuddy`（别名 `codebuddy`） |
+| `autowonder.ai.cli-binary` | 各 provider 默认值 | 显式覆盖命令名/路径；留空时：`claude`→`claude`，`qoder`→`qodercli`，`qoder-cn`→`qoderclicn`，`workbuddy`→自动探测 |
+| `autowonder.ai.cli-model` | 空 | 非 claude provider 追加 `--model <id>`；claude 仍使用 `autowonder.ai.anthropic-model` |
+| `autowonder.ai.workbuddy-cli-path` | 空 | 显式指定 WorkBuddy 内置 `codebuddy` 路径；也可用环境变量 `WORKBUDDY_CLI_PATH` / `CODEBUDDY_CLI_PATH` |
+| `autowonder.ai.node-binary` | `node` | 启动 node shebang 脚本（如 WorkBuddy 的 `bin/codebuddy`）时使用的 Node 可执行文件 |
+
+WorkBuddy CLI 自动探测顺序：`autowonder.ai.workbuddy-cli-path` → `WORKBUDDY_CLI_PATH` / `CODEBUDDY_CLI_PATH`
+→ PATH 上的 `codebuddy`（Windows 兼容 `codebuddy.cmd` / `codebuddy.exe`）→ WorkBuddy 安装目录（Windows 取
+`versions` 下最新版本）→ 回退到 `codebuddy`。
+
+不同 provider 的参数差异：
+
+| provider | `--allowedTools` 参数 | `--model` | HOME 隔离 |
+|---|---|---|---|
+| `claude` | `--allowedTools` | 通过 `ANTHROPIC_MODEL` | 保持原行为（HOME 指向 workDir） |
+| `qoder` / `qoder-cn` | `--allowed-tools` | 支持 | 不覆盖 HOME |
+| `workbuddy` | `--allowedTools` | 支持 | 不覆盖 HOME |
+
+Windows 下 `.cmd` / `.bat` 包装脚本通过 `cmd /c <path>` 启动；带 node shebang 的脚本（无 `.exe` 后缀）通过
+`node <path>` 启动。
+
+示例：
+
+```yaml
+autowonder:
+  ai:
+    cli-provider: workbuddy
+    workbuddy-cli-path: C:/Users/me/AppData/Local/Programs/WorkBuddy/versions/5.13.2/resources/app.asar.unpacked/cli/bin/codebuddy
+```
+
+```yaml
+autowonder:
+  ai:
+    cli-provider: qoder
+    cli-binary: qodercli
+    cli-model: qwen3-coder-plus
+```

@@ -208,6 +208,7 @@
   "close": "关闭",
   "required": "请选择此项",
   "clientChoice": "选择客户端类型",
+  "clientKindWorkbuddy": "WorkBuddy CLI",
   "restartSystemRequested": "已发送，等待客户端响应",
   "restartSystemSendFailed": "发送失败，请稍后重试",
   "restartSystemTimedOut": "未收到重启后的心跳，请检查客户端",

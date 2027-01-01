@@ -7309,7 +7309,7 @@ class McpToolServiceTest {
         assertEquals(List.of("workspaceId", "agentId", "name", "clientKind"),
                 schemaFor("autowonder.create_executor").get("required"));
 
-        List<String> clientKinds = List.of("QODER_CLI", "QODER_CN_CLI");
+        List<String> clientKinds = List.of("QODER_CLI", "QODER_CN_CLI", "WORKBUDDY_CLI");
         assertEquals(clientKinds, enumValues("autowonder.create_executor", "clientKind"));
         assertEquals(clientKinds, enumValues("autowonder.get_executor_launch_options", "clientKind"));
         // 历史缺类型执行器的恢复入口与创建入口共用同一套可创建类型枚举
@@ -7565,13 +7565,13 @@ class McpToolServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void listExecutorClientKindsOffersOnlyTheCreatableQoderFamily() {
+    void listExecutorClientKindsOffersTheCreatableCliFamilies() {
         List<SelectOptionVO> kinds =
                 (List<SelectOptionVO>) call(principal, "autowonder.list_executor_client_kinds", Map.of());
 
-        assertEquals(List.of("QODER_CLI", "QODER_CN_CLI"),
+        assertEquals(List.of("QODER_CLI", "QODER_CN_CLI", "WORKBUDDY_CLI"),
                 kinds.stream().map(SelectOptionVO::getValue).toList());
-        assertEquals(List.of("Qoder CLI", "Qoder CLI CN"),
+        assertEquals(List.of("Qoder CLI", "Qoder CLI CN", "WorkBuddy CLI"),
                 kinds.stream().map(SelectOptionVO::getLabel).toList());
         verifyNoInteractions(executorService);
     }
@@ -7608,7 +7608,20 @@ class McpToolServiceTest {
                 "autowonder.get_executor_launch_options", Map.of("clientKind", "CLAUDE_CODE")));
 
         assertEquals("27003", exception.getCode());
-        assertTrue(exception.getMessage().contains("clientKind 仅支持 QODER_CLI/QODER_CN_CLI"));
+        assertTrue(exception.getMessage().contains("clientKind 仅支持 QODER_CLI/QODER_CN_CLI/WORKBUDDY_CLI"));
+        verifyNoInteractions(providerModelCatalogService);
+    }
+
+    @Test
+    void getExecutorLaunchOptionsForWorkBuddyOmitsQoderCatalogFields() {
+        ExecutorLaunchOptionsVO options = (ExecutorLaunchOptionsVO) call(principal,
+                "autowonder.get_executor_launch_options", Map.of("clientKind", "WORKBUDDY_CLI"));
+
+        assertEquals("WORKBUDDY_CLI", options.getClientKind());
+        assertEquals("workbuddy", options.getProvider());
+        assertTrue(options.getModels().isEmpty());
+        assertNull(options.getDefaultModel());
+        assertEquals("platform", options.getDefaultMemoryMode());
         verifyNoInteractions(providerModelCatalogService);
     }
 
@@ -8061,7 +8074,7 @@ class McpToolServiceTest {
 
         List<SelectOptionVO> kinds =
                 (List<SelectOptionVO>) call(admin, "autowonder.list_executor_client_kinds", Map.of());
-        assertEquals(List.of("QODER_CLI", "QODER_CN_CLI"),
+        assertEquals(List.of("QODER_CLI", "QODER_CN_CLI", "WORKBUDDY_CLI"),
                 kinds.stream().map(SelectOptionVO::getValue).toList());
     }
 

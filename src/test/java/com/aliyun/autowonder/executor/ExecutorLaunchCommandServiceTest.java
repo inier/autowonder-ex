@@ -645,6 +645,27 @@ class ExecutorLaunchCommandServiceTest {
         assertTrue(vo.getCommand().contains("--max-tasks 9999"), vo.getCommand());
     }
 
+    @Test
+    void workBuddyCliUsesTheWorkBuddyProviderWithoutQoderModelFlags() {
+        ExecutorLaunchCommandVO vo = build("awexec_plain", "WORKBUDDY_CLI", "platform", null, null, null,
+                "posix", false, null);
+
+        assertEquals("WORKBUDDY_CLI", vo.getClientKind());
+        assertEquals("workbuddy", vo.getProvider());
+        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
+                + " --ws-url " + WS_URL
+                + " --token awexec_plain"
+                + " --executor-id 9"
+                + " --provider workbuddy"
+                + " --memory-mode platform --max-tasks 10", vo.getCommand());
+        assertFalse(vo.getCommand().contains("--model"));
+        assertFalse(vo.getCommand().contains("--reasoning-effort"));
+        assertFalse(vo.getCommand().contains("--context-window"));
+        assertNull(vo.getModel());
+        assertNull(vo.getReasoningEffort());
+        assertNull(vo.getContextWindow());
+    }
+
     private ExecutorLaunchCommandVO build(String token, String clientKind, String memoryMode, String model,
             String reasoningEffort, String contextWindow, String os, boolean debug, String shell) {
         return service.buildAt(token, 9L, clientKind, memoryMode, model, reasoningEffort, contextWindow,

@@ -14,7 +14,7 @@ import lombok.Setter;
  * 凭据、云端身份及环境不通过本接口修改。
  *
  * <p>clientKind 仅用于历史缺失类型（client_kind 为 NULL/空白）执行器的恢复：此时必填且仅接受
- * QODER_CLI/QODER_CN_CLI，与启动配置一并落库；类型已存在的执行器携带不同的值会被拒绝，绝不静默改写。
+ * QODER_CLI/QODER_CN_CLI/WORKBUDDY_CLI，与启动配置一并落库；类型已存在的执行器携带不同的值会被拒绝，绝不静默改写。
  */
 @Getter
 @Setter

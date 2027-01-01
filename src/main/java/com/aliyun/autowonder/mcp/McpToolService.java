@@ -2096,7 +2096,7 @@ public class McpToolService {
                         schema(required("id"),
                                 prop("id", "integer", "Required. Executor id."))),
                 tool(LIST_EXECUTOR_CLIENT_KINDS, "List the executor client kinds an operator may create. "
-                        + "Only the Qoder CLI family is offered, exactly like the executor page's create dialog; "
+                        + "Only the supported CLI families (Qoder CLI and WorkBuddy CLI) are offered, exactly like the executor page's create dialog; "
                         + "legacy kinds such as CLAUDE_CODE still appear in autowonder.list_executors "
                         + "but cannot be created.",
                         schema()),
@@ -2106,7 +2106,7 @@ public class McpToolService {
                         + "pre-fills. Values are assembled server-side, so never hardcode them.",
                         schema(required("clientKind"),
                                 enumProp("clientKind", ExecutorLaunchOptionsService.creatableClientKindValues(),
-                                        "Required. Executor client kind; only the Qoder CLI family is supported."))),
+                                        "Required. Executor client kind; Qoder CLI family and WorkBuddy CLI are supported."))),
                 tool(LIST_RUNTIMES, "Optional managed-runtime inventory. Requires the actor's live workspace ADMIN membership; "
                         + "returns at most 100 credential-free summaries after afterId. A closed managed-runtime gate "
                         + "remains unavailable and does not affect legacy executors or Chief conversations.",
@@ -2235,7 +2235,7 @@ public class McpToolService {
                         + "explicitly instead of being substituted, and the response returns what the database now "
                         + "holds. Changing the config never restarts a running executor. Legacy executors created "
                         + "before client kinds were enforced have a missing kind: for those pass clientKind "
-                        + "(QODER_CLI or QODER_CN_CLI) so the kind and the config are persisted together; executors "
+                        + "(QODER_CLI, QODER_CN_CLI or WORKBUDDY_CLI) so the kind and the config are persisted together; executors "
                         + "that already have a kind refuse a different one.",
                         schema(required("id", "version"),
                                 prop("id", "integer", "Required. Executor id."),
@@ -2245,7 +2245,7 @@ public class McpToolService {
                                         + "autowonder.get_executor_launch_config; a stale version is a conflict."),
                                 prop("runtimeVersion", "string", "Optional. Pin a stable release version; pass an empty string to clear the pin and follow platform automatic upgrades. Omitted preserves the current version policy."),
                                 enumProp("clientKind", ExecutorLaunchOptionsService.creatableClientKindValues(),
-                                        "Optional. QODER_CLI or QODER_CN_CLI, only for an executor whose client kind "
+                                        "Optional. QODER_CLI, QODER_CN_CLI or WORKBUDDY_CLI, only for an executor whose client kind "
                                         + "is missing (legacy rows created before client kinds were enforced); it is "
                                         + "persisted with the config in the same write. Required for such executors "
                                         + "and refused when it differs from the kind an executor already has."),
@@ -2371,7 +2371,7 @@ public class McpToolService {
                                 prop("version", "string", "Optional. Expected template version."),
                                 prop("sha256", "string", "Optional. Expected template digest."),
                                 enumProp("clientKind", ExecutorLaunchOptionsService.creatableClientKindValues(),
-                                        "Required. QODER_CLI or QODER_CN_CLI; ask the customer, never infer it."),
+                                        "Required. QODER_CLI, QODER_CN_CLI or WORKBUDDY_CLI; ask the customer, never infer it."),
                                 objectProp("variableValues", Map.of("type", "object", "additionalProperties",
                                                 Map.of("type", "string")),
                                         "Required. Complete mapping of declared full variable tokens to final values. "
@@ -7086,7 +7086,7 @@ public class McpToolService {
                 prop("agentId", "integer", "Owning digital worker id."),
                 nullableProp("agentName", "string", "Owning digital worker name."),
                 prop("name", "string", "Executor name."),
-                nullableProp("clientKind", "string", "Client kind, for example QODER_CLI or QODER_CN_CLI; "
+                nullableProp("clientKind", "string", "Client kind, for example QODER_CLI, QODER_CN_CLI or WORKBUDDY_CLI; "
                         + "null for legacy executors created before the kind became mandatory."),
                 prop("status", "string", "Live status driven by heartbeats: ONLINE, BUSY or OFFLINE."),
                 prop("dispatchable", "boolean", "Whether a new dispatch can be accepted right now based on the "

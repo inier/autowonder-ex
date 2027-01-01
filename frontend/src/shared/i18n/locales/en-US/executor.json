@@ -208,6 +208,7 @@
   "close": "Close",
   "required": "Select this option",
   "clientChoice": "Choose client type",
+  "clientKindWorkbuddy": "WorkBuddy CLI",
   "scheduled_one": "Command sent to {{count}} Executor",
   "upToDateCount_one": "{{count}} Executor already up to date",
   "skippedCount_one": "{{count}} Executor skipped",
