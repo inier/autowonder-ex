@@ -39,9 +39,14 @@ public class DispatchModelSelectionService {
                     isInteraction(dispatch));
             if (decision.getModel() != null) {
                 String provider = ExecutorLaunchOptionsService.resolveProvider(executor.getClientKind());
-                if (ExecutorLaunchOptionsService.isQoderFamily(provider)
-                        && options.models(dispatch.getTenantId(), provider).stream()
-                                .noneMatch(m -> decision.getModel().equals(m.getValue()))) {
+                // WorkBuddy model ids are free-form (the gateway decides availability); only the Qoder family is
+                // checked against its live catalog here.
+                boolean unavailable = ExecutorLaunchOptionsService.supportsModelOptions(provider)
+                        && (ExecutorLaunchOptionsService.isWorkbuddy(provider)
+                            ? !ExecutorLaunchOptionsService.isValidWorkbuddyModelId(decision.getModel())
+                            : options.models(dispatch.getTenantId(), provider).stream()
+                                    .noneMatch(m -> decision.getModel().equals(m.getValue())));
+                if (unavailable) {
                     decision.setModel(null); decision.setThreshold(null); decision.setReasonCode("MODEL_UNAVAILABLE");
                 }
             }

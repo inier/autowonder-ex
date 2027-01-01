@@ -59,6 +59,22 @@ public class ExecutorLaunchOptionsService {
             new SelectOptionVO(CLIENT_KIND_QODER_CN_CLI, "Qoder CLI CN", "国内版 Qoder CLI 执行器"),
             new SelectOptionVO(CLIENT_KIND_WORKBUDDY_CLI, "WorkBuddy CLI", "WorkBuddy CLI 执行器"));
 
+    /**
+     * WorkBuddy CLI has no live workspace catalog: these ids are only the *suggestions* the page offers (CLI-help ids
+     * plus ids verified against the WorkBuddy platform gateway). Any syntactically valid model id is accepted on
+     * create/update — see {@link #isValidWorkbuddyModelId} — and this list stays overridable via
+     * {@code autowonder.executor.workbuddy-models}.
+     */
+    public static final String DEFAULT_WORKBUDDY_MODELS =
+            "auto,deepseek-v3-2-volc,glm-5.0,glm-5.0-turbo,glm-5.1,glm-5v-turbo,kimi-k2.5,minimax-m2.7,glm-4.7,"
+                    + "deepseek-v4.1-flash,glm-5.3-flash,hy4.1-flash,minimax-m3.1-flash,mimo-v2.6-pro,kimi-k3.2-flash,"
+                    + "deepseek-v4.1-flash-paid,glm-5.3-flash-paid,hy4.1-flash-paid";
+    public static final String WORKBUDDY_DEFAULT_MODEL = AUTO_MODEL;
+    public static final String WORKBUDDY_DEFAULT_REASONING_EFFORT = "medium";
+    /** The reasoning levels WorkBuddy CLI accepts on {@code --effort}; it has no context-window flag. */
+    public static final List<String> WORKBUDDY_REASONING_EFFORTS =
+            List.of("minimal", "low", "medium", "high", "xhigh", "max", "ultracode");
+
     private static final Map<String, String> PROVIDER_BY_CLIENT_KIND;
 
     static {
@@ -111,9 +127,58 @@ public class ExecutorLaunchOptionsService {
             SelectOptionVO.of("mmodel", "MiniMax-M3"));
 
     private final ProviderModelCatalogService modelCatalogService;
+    private final List<String> workbuddyModelIds;
 
     public ExecutorLaunchOptionsService(ProviderModelCatalogService modelCatalogService) {
+        this(modelCatalogService, DEFAULT_WORKBUDDY_MODELS);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ExecutorLaunchOptionsService(ProviderModelCatalogService modelCatalogService,
+            @org.springframework.beans.factory.annotation.Value("${autowonder.executor.workbuddy-models:" + DEFAULT_WORKBUDDY_MODELS + "}")
+            String workbuddyModels) {
         this.modelCatalogService = modelCatalogService;
+        this.workbuddyModelIds = parseWorkbuddyModels(workbuddyModels);
+    }
+
+    private static List<String> parseWorkbuddyModels(String configured) {
+        List<String> ids = new ArrayList<>();
+        if (configured != null) {
+            for (String part : configured.split(",")) {
+                String id = part.trim();
+                if (!id.isEmpty() && !ids.contains(id)) {
+                    ids.add(id);
+                }
+            }
+        }
+        if (ids.isEmpty()) {
+            for (String id : DEFAULT_WORKBUDDY_MODELS.split(",")) {
+                ids.add(id.trim());
+            }
+        }
+        if (!ids.contains(WORKBUDDY_DEFAULT_MODEL)) {
+            ids.add(0, WORKBUDDY_DEFAULT_MODEL);
+        }
+        return List.copyOf(ids);
+    }
+
+    /** WorkBuddy CLI executors configure model + reasoning effort ({@code --model} / {@code --effort}). */
+    public List<SelectOptionVO> workbuddyModels() {
+        List<SelectOptionVO> options = new ArrayList<>(workbuddyModelIds.size());
+        for (String id : workbuddyModelIds) {
+            options.add(SelectOptionVO.of(id, WORKBUDDY_DEFAULT_MODEL.equals(id)
+                    ? SystemMessages.render("executor.option.model.auto", null, "Auto (default)") : id));
+        }
+        return options;
+    }
+
+    /** Reasoning levels accepted by WorkBuddy CLI's {@code --effort} flag. */
+    public static List<SelectOptionVO> workbuddyReasoningEfforts() {
+        List<SelectOptionVO> options = new ArrayList<>(WORKBUDDY_REASONING_EFFORTS.size());
+        for (String value : WORKBUDDY_REASONING_EFFORTS) {
+            options.add(SelectOptionVO.of(value, SystemMessages.render("executor.option.reasoning." + value, null, value)));
+        }
+        return options;
     }
 
     public static List<SelectOptionVO> creatableClientKinds() {
@@ -169,6 +234,15 @@ public class ExecutorLaunchOptionsService {
         return PROVIDER_QODER.equals(provider) || PROVIDER_QODER_CN.equals(provider);
     }
 
+    public static boolean isWorkbuddy(String provider) {
+        return PROVIDER_WORKBUDDY.equals(provider);
+    }
+
+    /** Providers whose executors persist model / reasoning-effort launch settings. */
+    public static boolean supportsModelOptions(String provider) {
+        return isQoderFamily(provider) || isWorkbuddy(provider);
+    }
+
     /** Returns the canonical client kind, or null when the page would not offer it. */
     public static String canonicalClientKind(String clientKind) {
         if (clientKind == null) {
@@ -192,9 +266,12 @@ public class ExecutorLaunchOptionsService {
         String canonical = requireCreatableClientKind(clientKind);
         String provider = resolveProvider(canonical);
         boolean qoderFamily = isQoderFamily(provider);
-        // The live catalog is Qoder-family only; WorkBuddy CLI ships its own model defaults and exposes no catalog.
+        boolean workbuddy = isWorkbuddy(provider);
+        // The live catalog is Qoder-family only; WorkBuddy CLI exposes a fixed list from its own CLI help and has no
+        // context-window flag, so it offers model + reasoning effort only.
         ProviderModelCatalogVO catalog = qoderFamily ? liveCatalog(tenantId, provider) : null;
-        List<SelectOptionVO> models = !qoderFamily ? List.of()
+        List<SelectOptionVO> models = workbuddy ? workbuddyModels()
+                : !qoderFamily ? List.of()
                 : catalog == null ? fallbackModels() : toOptions(catalog.getModels());
         ExecutorLaunchOptionsVO vo = new ExecutorLaunchOptionsVO();
         vo.setClientKind(canonical);
@@ -202,15 +279,18 @@ public class ExecutorLaunchOptionsService {
         vo.setModels(models);
         vo.setReasoningEfforts(qoderFamily ? REASONING_EFFORTS.stream().map(option -> SelectOptionVO.of(option.getValue(),
                 SystemMessages.render("executor.option.reasoning." + option.getValue(), null, option.getLabel()))).toList()
-                : List.of());
+                : workbuddy ? workbuddyReasoningEfforts() : List.of());
         vo.setContextWindows(qoderFamily ? CONTEXT_WINDOWS.stream().map(option -> SelectOptionVO.of(option.getValue(), option.getLabel())).toList()
                 : List.of());
         vo.setMemoryModes(MEMORY_MODES.stream().map(option -> new SelectOptionVO(option.getValue(),
                 SystemMessages.render("executor.option.memory." + option.getValue().replace('-', '_') + ".label", null, option.getLabel()),
                 SystemMessages.render("executor.option.memory." + option.getValue().replace('-', '_') + ".description", null, option.getDescription()))).toList());
-        vo.setDefaultModel(qoderFamily ? chooseModel(models, DEFAULT_MODEL) : null);
-        vo.setDefaultCreateModel(qoderFamily ? chooseModel(models, AUTO_MODEL) : null);
-        vo.setDefaultReasoningEffort(qoderFamily ? defaultReasoningEffort(vo.getDefaultModel()) : null);
+        vo.setDefaultModel(qoderFamily ? chooseModel(models, DEFAULT_MODEL)
+                : workbuddy ? chooseModel(models, WORKBUDDY_DEFAULT_MODEL) : null);
+        vo.setDefaultCreateModel(qoderFamily ? chooseModel(models, AUTO_MODEL)
+                : workbuddy ? chooseModel(models, AUTO_MODEL) : null);
+        vo.setDefaultReasoningEffort(qoderFamily ? defaultReasoningEffort(vo.getDefaultModel())
+                : workbuddy ? WORKBUDDY_DEFAULT_REASONING_EFFORT : null);
         vo.setDefaultContextWindow(qoderFamily ? DEFAULT_CONTEXT_WINDOW : null);
         vo.setDefaultMemoryMode(DEFAULT_MEMORY_MODE);
         vo.setModelCatalogLastSuccessfulAt(catalog == null ? null : catalog.getLastSuccessfulAt());
@@ -241,6 +321,9 @@ public class ExecutorLaunchOptionsService {
 
     /** The workspace's live provider catalog when one exists, otherwise the fallback list the page also uses. */
     public List<SelectOptionVO> models(long tenantId, String provider) {
+        if (isWorkbuddy(provider)) {
+            return workbuddyModels();
+        }
         if (!isQoderFamily(provider)) {
             return List.of();
         }
@@ -297,6 +380,27 @@ public class ExecutorLaunchOptionsService {
             return value;
         }
         throw invalid("reasoningEffort", reasoningEffortValues());
+    }
+
+    /**
+     * WorkBuddy CLI forwards any model id to the platform gateway, so acceptance is syntactic only — the
+     * configured list above is a suggestion, not an allowlist. Verified live against the WorkBuddy gateway:
+     * unknown ids fail at first model turn with {@code 400 model not allowed}, never at config save.
+     */
+    public static boolean isValidWorkbuddyModelId(String model) {
+        return model != null && model.matches("[A-Za-z0-9_.:/+-]{1,200}");
+    }
+
+    /** WorkBuddy CLI accepts {@code --effort minimal|low|medium|high|xhigh|max|ultracode}. */
+    public String resolveWorkbuddyReasoningEffort(String requested) {
+        if (isBlank(requested)) {
+            return WORKBUDDY_DEFAULT_REASONING_EFFORT;
+        }
+        String value = requested.trim();
+        if (WORKBUDDY_REASONING_EFFORTS.contains(value)) {
+            return value;
+        }
+        throw invalid("reasoningEffort", WORKBUDDY_REASONING_EFFORTS);
     }
 
     public static String defaultReasoningEffort(String model) {

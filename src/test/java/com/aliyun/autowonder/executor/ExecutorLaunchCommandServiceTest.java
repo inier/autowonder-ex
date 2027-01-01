@@ -646,8 +646,8 @@ class ExecutorLaunchCommandServiceTest {
     }
 
     @Test
-    void workBuddyCliUsesTheWorkBuddyProviderWithoutQoderModelFlags() {
-        ExecutorLaunchCommandVO vo = build("awexec_plain", "WORKBUDDY_CLI", "platform", null, null, null,
+    void workBuddyCliUsesTheWorkBuddyProviderWithModelAndEffortButNoContextWindow() {
+        ExecutorLaunchCommandVO vo = build("awexec_plain", "WORKBUDDY_CLI", "platform", "glm-5.1", "high", null,
                 "posix", false, null);
 
         assertEquals("WORKBUDDY_CLI", vo.getClientKind());
@@ -657,14 +657,52 @@ class ExecutorLaunchCommandServiceTest {
                 + " --token awexec_plain"
                 + " --executor-id 9"
                 + " --provider workbuddy"
-                + " --memory-mode platform --max-tasks 10", vo.getCommand());
+                + " --memory-mode platform --max-tasks 10"
+                + " --model glm-5.1 --reasoning-effort high", vo.getCommand());
         assertNull(vo.getRuntimeVersion());
+        assertFalse(vo.getCommand().contains("--context-window"));
+        assertEquals("glm-5.1", vo.getModel());
+        assertEquals("high", vo.getReasoningEffort());
+        assertNull(vo.getContextWindow());
+    }
+
+    @Test
+    void workBuddyCliOmitsModelFlagsWhenNoModelAndRejectsContextWindowInVo() {
+        ExecutorLaunchCommandVO vo = build("awexec_plain", "WORKBUDDY_CLI", "platform", null, null, "260000",
+                "posix", false, null);
+
+        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y autowonder-cli-executor connect"
+                + " --ws-url " + WS_URL
+                + " --token awexec_plain"
+                + " --executor-id 9"
+                + " --provider workbuddy"
+                + " --memory-mode platform --max-tasks 10", vo.getCommand());
         assertFalse(vo.getCommand().contains("--model"));
         assertFalse(vo.getCommand().contains("--reasoning-effort"));
         assertFalse(vo.getCommand().contains("--context-window"));
         assertNull(vo.getModel());
         assertNull(vo.getReasoningEffort());
         assertNull(vo.getContextWindow());
+    }
+
+    @Test
+    void workBuddyCliOmitsTheModelFlagForTheAutoSelection() {
+        // "auto" means "let the CLI choose": --model is dropped (a literal --model auto is rejected by the
+        // WorkBuddy gateway), but --reasoning-effort is still forwarded.
+        ExecutorLaunchCommandVO vo = build("awexec_plain", "WORKBUDDY_CLI", "platform", "auto", "high", null,
+                "posix", false, null);
+
+        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y autowonder-cli-executor connect"
+                + " --ws-url " + WS_URL
+                + " --token awexec_plain"
+                + " --executor-id 9"
+                + " --provider workbuddy"
+                + " --memory-mode platform --max-tasks 10"
+                + " --reasoning-effort high", vo.getCommand());
+        assertFalse(vo.getCommand().contains("--model "));
+        assertTrue(vo.getCommand().contains(" --reasoning-effort high"), vo.getCommand());
+        assertEquals("auto", vo.getModel());
+        assertEquals("high", vo.getReasoningEffort());
     }
 
     @Test

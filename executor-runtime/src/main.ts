@@ -112,6 +112,7 @@ async function handleDispatch(client: WsClient, config: AwceConfig, frame: TaskD
       agentBin: config.agentBin,
       nodeBinary: config.nodeBinary,
       agentModel: config.agentModel,
+      reasoningEffort: config.reasoningEffort,
       mcpConfigPath,
       timeoutMs: 30 * 60 * 1000,
       onProgress: progress,
@@ -256,6 +257,7 @@ function main(): void {
   const engineLabel = providerSpec(config.provider).label;
   log('info', `autowonder-cli-executor ${RUNTIME_VERSION} starting executor=${config.executorId} ws=${config.wsUrl} provider=${config.provider} (${engineLabel})`
     + ` engine=${config.agentBin || 'auto'}${config.agentModel ? ` model=${config.agentModel}` : ''}`
+    + `${config.reasoningEffort ? ` effort=${config.reasoningEffort}` : ''}`
     + `${config.daemonName ? ` name=${config.daemonName}` : ''}${config.memoryMode ? ` memory=${config.memoryMode}` : ''}`);
 
   const client = new WsClient(

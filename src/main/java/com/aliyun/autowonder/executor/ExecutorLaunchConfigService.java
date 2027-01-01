@@ -147,7 +147,7 @@ public class ExecutorLaunchConfigService {
         LaunchConfig stored = parse(executor.getLaunchConfig());
         int version = versionOf(executor);
         String provider = ExecutorLaunchOptionsService.resolveProvider(executor.getClientKind());
-        ExecutorLaunchConfigVO vo = toVo(stored, version, "qca".equals(provider) || ExecutorLaunchOptionsService.isQoderFamily(provider));
+        ExecutorLaunchConfigVO vo = toVo(stored, version, modelAware(provider));
         vo.setMaxConcurrentDispatchesCeiling(ceilingOf(executor));
         return vo;
     }
@@ -183,7 +183,7 @@ public class ExecutorLaunchConfigService {
         }
         finishManagedUpdate(managedUpdate);
         String provider = ExecutorLaunchOptionsService.resolveProvider(kindToPersist != null ? kindToPersist : executor.getClientKind());
-        ExecutorLaunchConfigVO vo = toVo(stored, expectedVersion + 1, "qca".equals(provider) || ExecutorLaunchOptionsService.isQoderFamily(provider));
+        ExecutorLaunchConfigVO vo = toVo(stored, expectedVersion + 1, modelAware(provider));
         vo.setMaxConcurrentDispatchesCeiling(ceilingOf(executor, stored));
         return vo;
     }
@@ -262,7 +262,7 @@ public class ExecutorLaunchConfigService {
         if (executorDao.updateLaunchConfig(id, tenantId, mergePolicy(executor.getLaunchConfig(), stored.modelUpgradePolicy), request.getVersion(), userId) == 0)
             throw new BizException(ErrorCode.EXECUTOR_LAUNCH_CONFIG_VERSION_CONFLICT);
         finishManagedUpdate(managedUpdate);
-        ExecutorLaunchConfigVO vo = toVo(stored, request.getVersion() + 1, ExecutorLaunchOptionsService.isQoderFamily(
+        ExecutorLaunchConfigVO vo = toVo(stored, request.getVersion() + 1, modelAware(
                 ExecutorLaunchOptionsService.resolveProvider(executor.getClientKind())));
         vo.setMaxConcurrentDispatchesCeiling(ceilingOf(executor));
         return vo;
@@ -375,6 +375,15 @@ public class ExecutorLaunchConfigService {
         if (!isNotBlank(stored.memoryMode)) {
             throw incomplete();
         }
+        if (ExecutorLaunchOptionsService.isWorkbuddy(provider)) {
+            // Any syntactically valid saved id stays launchable: availability is decided by the gateway at
+            // dispatch time, not by the suggestion list the page offered when the id was saved.
+            if (!isNotBlank(stored.model) || !isNotBlank(stored.reasoningEffort)) {
+                throw incomplete();
+            }
+            stored.contextWindow = null;
+            return stored;
+        }
         if (!ExecutorLaunchOptionsService.isQoderFamily(provider)) {
             stored.model = null;
             stored.reasoningEffort = null;
@@ -409,6 +418,27 @@ public class ExecutorLaunchConfigService {
         String provider = ExecutorLaunchOptionsService.resolveProvider(clientKind);
         LaunchConfig config = new LaunchConfig();
         config.memoryMode = options.resolveMemoryMode(memoryMode);
+        if (ExecutorLaunchOptionsService.isWorkbuddy(provider)) {
+            // Model acceptance is syntactic (the gateway decides availability at dispatch time); the configured
+            // list is only what the page suggests. The literal "auto" means "let the CLI choose" and the command
+            // then omits --model entirely.
+            String requestedWorkbuddy = model == null ? null : model.trim();
+            if (isNotBlank(requestedWorkbuddy) && ExecutorLaunchOptionsService.isValidWorkbuddyModelId(requestedWorkbuddy)) {
+                config.model = requestedWorkbuddy;
+            } else if (requireKnownModel || isNotBlank(requestedWorkbuddy)) {
+                throw new BizException(ErrorCode.EXECUTOR_LAUNCH_CONFIG_MODEL_INVALID);
+            } else {
+                config.model = ExecutorLaunchOptionsService.chooseModel(options.models(tenantId, provider), requestedWorkbuddy);
+            }
+            config.reasoningEffort = options.resolveWorkbuddyReasoningEffort(reasoningEffort);
+            if (isNotBlank(contextWindow)) {
+                // WorkBuddy CLI has no context-window flag: refuse instead of storing a value that never takes effect.
+                throw BizException.keyed(ErrorCode.PARAM_INVALID, "executor.config.context_window_unsupported", null,
+                        "WorkBuddy CLI 不支持设置上下文窗口（contextWindow），请留空");
+            }
+            config.contextWindow = null;
+            return config;
+        }
         if (!ExecutorLaunchOptionsService.isQoderFamily(provider)) {
             return config;
         }
@@ -519,7 +549,10 @@ public class ExecutorLaunchConfigService {
                     || level.getModel() == null || level.getModel().isBlank()
                     || level.getModel().length() > 200 || !level.getModel().matches("[A-Za-z0-9_.:/+-]+")
                     || !models.add(level.getModel())) throw invalidPolicy();
-            if (policy.isEnabled() && ExecutorLaunchOptionsService.isQoderFamily(provider)
+            // WorkBuddy model ids are free-form (gateway decides availability); only the Qoder family is
+            // validated against its live catalog here.
+            if (policy.isEnabled() && !ExecutorLaunchOptionsService.isWorkbuddy(provider)
+                    && ExecutorLaunchOptionsService.supportsModelOptions(provider)
                     && !modelIds(tenantId, provider).contains(level.getModel()))
                 throw new BizException(ErrorCode.EXECUTOR_LAUNCH_CONFIG_MODEL_INVALID);
             previous = level.getEntryCount();
@@ -530,6 +563,10 @@ public class ExecutorLaunchConfigService {
     private static BizException invalidPolicy() {
         return BizException.keyed(ErrorCode.PARAM_INVALID, "executor.config.upgrade_policy_invalid", null,
                 "模型升级策略必须包含递增且不小于 2 的进入次数，以及不重复的有效模型 ID");
+    }
+
+    private static boolean modelAware(String provider) {
+        return "qca".equals(provider) || ExecutorLaunchOptionsService.supportsModelOptions(provider);
     }
 
     private static boolean isNotBlank(String value) {

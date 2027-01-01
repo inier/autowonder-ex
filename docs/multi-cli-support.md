@@ -19,8 +19,17 @@
 | `QODER_CN_CLI` | `qodercn` | 国内版 Qoder CLI，行为保持不变 |
 | `WORKBUDDY_CLI` | `workbuddy` | WorkBuddy CLI（内置 `codebuddy`） |
 
-`WORKBUDDY_CLI` 的启动配置只保存 `memoryMode`、`maxConcurrentDispatches`、`runtimeVersion`、`workspaceRoot`、
-`daemonName`、`debug`；不提交 Qoder 专属的 `model` / `reasoningEffort` / `contextWindow`，也不查询 Qoder 模型目录。
+`WORKBUDDY_CLI` 的启动配置保存 `memoryMode`、`maxConcurrentDispatches`、`model`、`reasoningEffort`，以及
+`runtimeVersion`、`workspaceRoot`、`daemonName`、`debug`。它不查询 Qoder 模型目录：模型为**自由输入**的
+combobox（后端只做语法校验 `[A-Za-z0-9_.:/+-]{1,200}`，实际可用性由 WorkBuddy 网关在派发时决定），
+建议列表为 `auto,deepseek-v3-2-volc,glm-5.0,glm-5.0-turbo,glm-5.1,glm-5v-turbo,kimi-k2.5,minimax-m2.7,glm-4.7` 与
+服务端 flash 系列（`deepseek-v4.1-flash,glm-5.3-flash,hy4.1-flash,minimax-m3.1-flash,mimo-v2.6-pro,kimi-k3.2-flash`
+及对应 `-paid` 项），可用 `autowonder.executor.workbuddy-models` 覆盖。推理强度取
+`minimal|low|medium|high|xhigh|max|ultracode`（默认 `medium`，前端映射为 `--effort`）。WorkBuddy CLI 没有上下文窗口参数：
+任何创建/保存请求携带非空 `contextWindow` 都会被拒绝（`10001`），配置中的 `contextWindow` 恒为 `null`。
+
+**`auto` 的语义**：模型选 `auto` 表示"由 CLI 自选默认模型"——生成的启动命令**省略 `--model`**（实测网关拒绝
+字面量 `auto`），`--reasoning-effort` 仍然照常追加（CLI 的 `--effort` 与 `--model` 相互独立）。
 
 生成的启动命令使用平台随附的多 CLI 执行器 runtime（`executor-runtime/`，npm 包名 `autowonder-cli-executor`），
 provider 为 `workbuddy`：
@@ -32,8 +41,13 @@ npx -y autowonder-cli-executor connect \
   --executor-id <id> \
   --provider workbuddy \
   --memory-mode platform \
-  --max-tasks 10
+  --max-tasks 10 \
+  --model glm-5.1 \
+  --reasoning-effort high
 ```
+
+runtime 把 `--model` 原样传给 `codebuddy --model`（模型为 `auto` 时该参数整个省略），把 `--reasoning-effort` 映射为
+`codebuddy --effort`。
 
 > 说明：官方 runtime（`@alicloud/autowonder` 的 launcher 与闭源 Go daemon）只接受 `qoder` / `qodercn`，
 > 因此 Qoder 系执行器保持原官方 runtime 与版本策略不变；`WORKBUDDY_CLI` 执行器走 `executor-runtime/`。
@@ -57,11 +71,12 @@ WorkBuddy 桌面端内置 Claude Code 协议兼容的 CLI，默认不在 PATH �
 
 该入口是带 `#!/usr/bin/env node` 的脚本，Windows 下需要通过 `node <path>` 启动。已确认其支持的关键参数：
 `-p`、`--output-format stream-json`、`--verbose`、`--mcp-config`、`--allowedTools`、`--permission-mode`、
-`--resume`、`--model`、`--append-system-prompt`、`--session-id`。
+`--resume`、`--model`、`--effort`、`--append-system-prompt`、`--session-id`。
 
 MCP 工具 `autowonder.list_executor_client_kinds`、`autowonder.create_executor`、
 `autowonder.get_executor_launch_options` 与 `autowonder.update_executor_launch_config` 的 `clientKind`
-枚举同步包含 `WORKBUDDY_CLI`；`get_executor_launch_options` 对 `WORKBUDDY_CLI` 返回空的模型列表与空模型默认值。
+枚举同步包含 `WORKBUDDY_CLI`；`get_executor_launch_options` 对 `WORKBUDDY_CLI` 返回上述静态模型列表、
+`minimal..max` 六级推理强度、空的上下文窗口列表，默认模型 `auto`、默认推理强度 `medium`。
 
 ## 2. 执行器 runtime（executor-runtime）
 
@@ -70,8 +85,9 @@ MCP 工具 `autowonder.list_executor_client_kinds`、`autowonder.create_executor
 
 - 支持的 provider：`claude`（默认）、`qoder`、`qoder-cn`、`workbuddy`。
 - CLI 入口与平台生成的启动命令一致：`connect --ws-url --token --executor-id --provider --memory-mode --max-tasks
-  [--model] [--workspace-root] [--name] [--debug]`；同时支持 `AWCE_*` 环境变量回退。
+  [--model] [--reasoning-effort] [--workspace-root] [--name] [--debug]`；同时支持 `AWCE_*` 环境变量回退。
 - 各 provider 的 CLI 参数差异：`claude`/`workbuddy` 用 `--allowedTools`，`qoder`/`qoder-cn` 用 `--allowed-tools`；
+  `workbuddy` 额外把 `--reasoning-effort` 映射为 `--effort`（其他 provider 忽略该值）；
   均使用 `-p <prompt> --mcp-config <path> --permission-mode bypassPermissions --output-format stream-json --verbose`，
   按需追加 `--resume`、`--model`。
 - WorkBuddy CLI 探测顺序与 `CliExecutor` 一致（参数/环境变量 → PATH → 安装目录，Windows 取最新 `versions/<ver>`），
@@ -121,6 +137,14 @@ WorkBuddy CLI 自动探测顺序：`autowonder.ai.workbuddy-cli-path` → `WORKB
 
 Windows 下 `.cmd` / `.bat` 包装脚本通过 `cmd /c <path>` 启动；带 node shebang 的脚本（无 `.exe` 后缀）通过
 `node <path>` 启动。
+
+WorkBuddy CLI 注意事项：
+- 桌面端安装包的 CLI 只带 headless 精简 bundle（`dist/codebuddy-lite-wb.mjs`），执行器 runtime 会为
+  `provider=workbuddy` 自动注入 `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`（已有值时不覆盖），否则入口脚本报
+  `Cannot find module '../dist/codebuddy'`。
+- CLI 登录态独立于 WorkBuddy 桌面端登录：需单独执行 `codebuddy login`，或提供 `CODEBUDDY_API_KEY` /
+  `CODEBUDDY_AUTH_TOKEN` / `CODEBUDDY_AUTH_FILE_PATH`；未登录时工单会在首轮失败并回传
+  `Authentication required. Please use /login command to sign in to your account`。
 
 示例：
 

@@ -72,6 +72,27 @@ test('buildAgentInvocation uses provider-specific allowed-tools flag and shared 
   assert.ok(!qoder.args.includes('--model'));
 });
 
+test('buildAgentInvocation forwards reasoning effort as --effort for WorkBuddy CLI only', () => {
+  const workbuddy = buildAgentInvocation({
+    provider: 'workbuddy',
+    engine: { command: 'node', args: ['/opt/WorkBuddy/cli/bin/codebuddy'] },
+    prompt: 'p',
+    mcpConfigPath: '/m.json',
+    model: 'glm-5.1',
+    reasoningEffort: 'high',
+  });
+  assert.deepEqual(workbuddy.args.slice(-4), ['--model', 'glm-5.1', '--effort', 'high']);
+
+  const qoder = buildAgentInvocation({
+    provider: 'qoder',
+    engine: { command: 'qodercli', args: [] },
+    prompt: 'p',
+    mcpConfigPath: '/m.json',
+    reasoningEffort: 'high',
+  });
+  assert.ok(!qoder.args.includes('--effort'));
+});
+
 test('resolveEngineCommand launches a WorkBuddy node script through node and respects path precedence', (t) => {
   const dir = tempDir(t);
   const configured = nodeScript(join(dir, 'configured', 'codebuddy'));

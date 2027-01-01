@@ -91,6 +91,37 @@ class ExecutorLaunchCommandParserTest {
         assertNull(config.getRuntimeVersion());
     }
 
+    @Test void parsesWorkBuddyMultiCliRuntimeCommandsAndKeepsTheirSpecFixed() {
+        String workbuddy = "NODE_USE_SYSTEM_CA=1 npx -y autowonder-cli-executor connect"
+                + " --ws-url wss://example.test/ws/executor --token 'raw secret' --executor-id 7"
+                + " --provider workbuddy --memory-mode platform --max-tasks 5"
+                + " --model glm-5.1 --reasoning-effort high";
+        var parsed = ExecutorLaunchCommandParser.parse(workbuddy, workbuddy, 3);
+        assertNull(parsed.getRuntimeVersion());
+        assertEquals("glm-5.1", parsed.getModel());
+        assertEquals("high", parsed.getReasoningEffort());
+        assertNull(parsed.getContextWindow());
+        assertEquals(5, parsed.getMaxConcurrentDispatches());
+
+        var changed = ExecutorLaunchCommandParser.parse(
+                workbuddy.replace("--model glm-5.1", "--model kimi-k2.5")
+                        .replace("--reasoning-effort high", "--reasoning-effort minimal")
+                        .replace("--max-tasks 5", "--max-tasks 3"), workbuddy, 4);
+        assertNull(changed.getRuntimeVersion());
+        assertEquals("kimi-k2.5", changed.getModel());
+        assertEquals("minimal", changed.getReasoningEffort());
+        assertEquals(3, changed.getMaxConcurrentDispatches());
+
+        // 无版本的自定义 runtime spec 不允许通过在线编辑换成别的包或版本
+        assertThrows(BizException.class, () -> ExecutorLaunchCommandParser.parse(
+                workbuddy.replace("autowonder-cli-executor", "/tmp/evil.tgz"), workbuddy, 1));
+        assertThrows(BizException.class, () -> ExecutorLaunchCommandParser.parse(
+                workbuddy.replace("autowonder-cli-executor", "autowonder@0.3.9"), workbuddy, 1));
+        // 基线里有模型/推理强度时不能把它们删掉
+        assertThrows(BizException.class, () -> ExecutorLaunchCommandParser.parse(
+                workbuddy.replace(" --model glm-5.1", ""), workbuddy, 1));
+    }
+
     @Test void rejectsShellExecutionUnknownFlagsAndAmbiguousCommandsWithoutEchoingSecrets() {
         for (String command : List.of(COMMAND + " | tee file", COMMAND + " && touch file",
                 COMMAND + "; touch file", COMMAND + " >file", COMMAND + " --unknown secret",

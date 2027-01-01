@@ -205,6 +205,17 @@ public class ExecutorLaunchCommandService {
                     "--reasoning-effort", reasoningEffort,
                     "--context-window", contextWindow));
         }
+        if (workbuddy) {
+            // WorkBuddy CLI accepts --model and --effort (forwarded by the runtime as --reasoning-effort) independently;
+            // it has no context-window flag. The literal "auto" means "let the CLI choose its default model", so no
+            // --model is appended for it, while a saved reasoning effort still applies.
+            if (model != null && !ExecutorLaunchOptionsService.AUTO_MODEL.equals(model)) {
+                argv.addAll(List.of("--model", model));
+            }
+            if (reasoningEffort != null && !reasoningEffort.isBlank()) {
+                argv.addAll(List.of("--reasoning-effort", reasoningEffort));
+            }
+        }
         if (config.workspaceRoot != null) argv.addAll(List.of("--workspace-root", config.workspaceRoot));
         if (config.daemonName != null) argv.addAll(List.of("--name", config.daemonName));
         if (debug || Boolean.TRUE.equals(config.debug)) argv.add("--debug");
@@ -229,8 +240,8 @@ public class ExecutorLaunchCommandService {
         vo.setProvider(provider);
         vo.setMemoryMode(memoryMode);
         vo.setMaxConcurrentDispatches(maxConcurrentDispatches);
-        vo.setModel(qoderFamily ? model : null);
-        vo.setReasoningEffort(qoderFamily ? reasoningEffort : null);
+        vo.setModel(qoderFamily || workbuddy ? model : null);
+        vo.setReasoningEffort(qoderFamily || workbuddy ? reasoningEffort : null);
         vo.setContextWindow(qoderFamily ? contextWindow : null);
         vo.setWsUrl(wsUrl);
         vo.setRuntimeVersion(workbuddy ? null : runtimeVersion);

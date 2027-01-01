@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { configFromOptions, parseCliArgs, USAGE } from '../dist/config.js';
+import { configFromOptions, httpBase, parseCliArgs, USAGE } from '../dist/config.js';
 
 test('parses the platform connect command flags', () => {
   const options = parseCliArgs([
@@ -61,6 +61,7 @@ test('configFromOptions maps flags and falls back to AWCE_* environment variable
     AWCE_EXECUTOR_TOKEN: 'env-token',
     AWCE_PROVIDER: 'codebuddy',
     AWCE_AGENT_MODEL: 'glm-5.0',
+    AWCE_REASONING_EFFORT: 'high',
     AWCE_WORKSPACE_ROOT: '/tmp/runs',
     AWCE_MAX_CONCURRENT: '7',
     HOME: '/home/tester',
@@ -71,6 +72,7 @@ test('configFromOptions maps flags and falls back to AWCE_* environment variable
   assert.equal(fromEnv.executorToken, 'env-token');
   assert.equal(fromEnv.provider, 'workbuddy');
   assert.equal(fromEnv.agentModel, 'glm-5.0');
+  assert.equal(fromEnv.reasoningEffort, 'high');
   assert.equal(fromEnv.workspaceRoot, '/tmp/runs');
   assert.equal(fromEnv.maxConcurrent, 7);
   assert.equal(fromEnv.logLevel, 'info');
@@ -78,12 +80,13 @@ test('configFromOptions maps flags and falls back to AWCE_* environment variable
   const fromFlags = configFromOptions(
     {
       help: false, version: false, wsUrl: 'ws://flag/ws/executor', token: 't', executorId: '2',
-      provider: 'qoder-cn', maxTasks: '999', debug: true,
+      provider: 'qoder-cn', maxTasks: '999', debug: true, reasoningEffort: 'low',
     },
     {},
     { home: '/home/tester' },
   );
   assert.equal(fromFlags.provider, 'qoder-cn');
+  assert.equal(fromFlags.reasoningEffort, 'low');
   assert.equal(fromFlags.maxConcurrent, 50);
   assert.equal(fromFlags.logLevel, 'debug');
   assert.equal(fromFlags.workspaceRoot, join('/home/tester', '.awce', 'capsules'));
@@ -95,4 +98,16 @@ test('configFromOptions reports missing connection settings and rejects unknown 
   assert.throws(() => configFromOptions(
     { help: false, version: false, wsUrl: 'ws://x', token: 't', executorId: '1', provider: 'unknown-cli' },
     {}, { home: '/h' }), /Unsupported provider: unknown-cli/);
+});
+
+test('httpBase derives a well-formed http(s) base from the ws URL', () => {
+  const plain = configFromOptions(
+    { help: false, version: false, wsUrl: 'ws://127.0.0.1:18802/ws/executor', token: 't', executorId: '1' },
+    {}, { home: '/h' });
+  assert.equal(httpBase(plain), 'http://127.0.0.1:18802');
+
+  const secure = configFromOptions(
+    { help: false, version: false, wsUrl: 'wss://auto-wonder.example.com/ws/executor', token: 't', executorId: '1' },
+    {}, { home: '/h' });
+  assert.equal(httpBase(secure), 'https://auto-wonder.example.com');
 });

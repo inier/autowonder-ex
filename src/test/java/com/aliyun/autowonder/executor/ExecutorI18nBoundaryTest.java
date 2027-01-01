@@ -133,6 +133,13 @@ class ExecutorI18nBoundaryTest {
         boundary(() -> service.requireCompleteConfig(7, 1), "17006", 200,
                 "已保存的模型 <b>removed</b> 已不可用，请重新选择并保存启动配置",
                 "The saved model <b>removed</b> is no longer available. Select another model and save startup configuration.");
+        executor.setClientKind("WORKBUDDY_CLI");
+        var workBuddy = new UpdateExecutorLaunchConfigRequest();
+        workBuddy.setVersion(1); workBuddy.setMemoryMode("platform");
+        workBuddy.setModel("glm-5.1"); workBuddy.setReasoningEffort("high"); workBuddy.setContextWindow("260000");
+        boundary(() -> service.updateConfig(7, 1, workBuddy, 3), "10001", 400,
+                "WorkBuddy CLI 不支持设置上下文窗口（contextWindow），请留空",
+                "WorkBuddy CLI does not support a context window (contextWindow). Leave it empty.");
         boundary(() -> ExecutorLaunchConfigService.resolveMaxConcurrentDispatches(10000), "10001", 400,
                 "最大并发任务数必须为 1 到 9999 的整数", "Maximum concurrent tasks must be an integer from 1 to 9999.");
         verify(dao, never()).updateLaunchConfig(anyLong(), anyLong(), anyString(), anyInt(), anyLong());

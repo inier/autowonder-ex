@@ -277,6 +277,8 @@ export interface AgentInvocationInput {
   readonly allowedTools?: string;
   readonly resumeSessionId?: string | undefined;
   readonly model?: string | undefined;
+  /** WorkBuddy CLI maps this to `--effort` (minimal|low|medium|high|xhigh|max). */
+  readonly reasoningEffort?: string | undefined;
 }
 
 export const DEFAULT_ALLOWED_TOOLS = 'mcp__autowonder__* Read Write Edit Bash LS Grep Glob';
@@ -295,5 +297,6 @@ export function buildAgentInvocation(input: AgentInvocationInput): EngineCommand
   ];
   if (input.resumeSessionId) args.push('--resume', input.resumeSessionId);
   if (input.model && spec.supportsModelFlag) args.push('--model', input.model);
+  if (input.reasoningEffort && input.provider === 'workbuddy') args.push('--effort', input.reasoningEffort);
   return { command: input.engine.command, args };
 }

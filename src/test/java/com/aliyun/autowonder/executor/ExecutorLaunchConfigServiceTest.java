@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -958,33 +959,92 @@ class ExecutorLaunchConfigServiceTest {
         assertFalse(root.has("model"));
     }
     @Test
-    void resolveForCreate_keepsOnlyMemoryAndConcurrencyForWorkBuddyCli() {
+    void resolveForCreate_acceptsWorkBuddyModelAndReasoningEffortWithoutContextWindow() {
         ExecutorLaunchConfigService.LaunchConfig config =
-                service.resolveForCreate(TENANT, create("WORKBUDDY_CLI", "provider-local", "whatever-model", "high", "400000"));
+                service.resolveForCreate(TENANT, create("WORKBUDDY_CLI", "provider-local", "glm-5.1", "high", null));
 
         assertEquals("provider-local", config.memoryMode);
         assertEquals(10, config.maxConcurrentDispatches);
-        assertNull(config.model);
-        assertNull(config.reasoningEffort);
+        assertEquals("glm-5.1", config.model);
+        assertEquals("high", config.reasoningEffort);
+        assertNull(config.contextWindow);
+        // WorkBuddy 的模型列表来自 CLI 自带清单，不触达 Qoder 系 live catalog
+        verifyNoInteractions(modelCatalogService);
+    }
+
+    @Test
+    void resolveForCreate_defaultsWorkBuddyModelAndEffortWhenOmitted() {
+        ExecutorLaunchConfigService.LaunchConfig config =
+                service.resolveForCreate(TENANT, create("WORKBUDDY_CLI", "platform", null, null, null));
+
+        assertEquals("auto", config.model);
+        assertEquals("medium", config.reasoningEffort);
         assertNull(config.contextWindow);
         verifyNoInteractions(modelCatalogService);
     }
 
     @Test
-    void requireCompleteConfig_acceptsAWorkBuddyExecutorWithOnlyMemoryConfigured() {
+    void resolveForCreate_rejectsUnknownWorkBuddyModelEffortAndContextWindow() {
+        // 模型 ID 只做语法校验：语法不合法的 ID 直接拒绝
+        BizException badModel = assertThrows(BizException.class, () ->
+                service.resolveForCreate(TENANT, create("WORKBUDDY_CLI", "platform", "bad model!", "high", null)));
+        assertEquals("17006", badModel.getCode());
+
+        // 白名单之外的合法 ID 一律接受：可用性由网关在派发时决定
+        ExecutorLaunchConfigService.LaunchConfig freeForm = service.resolveForCreate(TENANT,
+                create("WORKBUDDY_CLI", "platform", "team-private-model_x9", "high", null));
+        assertEquals("team-private-model_x9", freeForm.model);
+        assertEquals("high", freeForm.reasoningEffort);
+
+        assertThrows(BizException.class, () ->
+                service.resolveForCreate(TENANT, create("WORKBUDDY_CLI", "platform", "glm-5.1", "none", null)));
+        assertThrows(BizException.class, () ->
+                service.resolveForCreate(TENANT, create("WORKBUDDY_CLI", "platform", "glm-5.1", "turbo", null)));
+
+        BizException contextWindow = assertThrows(BizException.class, () ->
+                service.resolveForCreate(TENANT, create("WORKBUDDY_CLI", "platform", "glm-5.1", "high", "400000")));
+        assertEquals("10001", contextWindow.getCode());
+    }
+
+    @Test
+    void requireCompleteConfig_acceptsAWorkBuddyExecutorWithModelAndReasoningEffort() {
         ExecutorDO executor = new ExecutorDO();
         executor.setId(9L);
         executor.setTenantId(TENANT);
         executor.setClientKind("WORKBUDDY_CLI");
-        executor.setLaunchConfig("{\"memoryMode\":\"platform\",\"maxConcurrentDispatches\":10}");
+        // 历史配置若残留 contextWindow 会被忽略：WorkBuddy CLI 没有该参数
+        executor.setLaunchConfig("{\"memoryMode\":\"platform\",\"model\":\"glm-5.1\",\"reasoningEffort\":\"high\","
+                + "\"contextWindow\":\"260000\",\"maxConcurrentDispatches\":10}");
         executor.setConfigVersion(1);
         when(executorDao.findById(9L)).thenReturn(executor);
 
         ExecutorLaunchConfigService.LaunchConfig config = service.requireCompleteConfig(9L, TENANT);
 
         assertEquals("platform", config.memoryMode);
-        assertNull(config.model);
+        assertEquals("glm-5.1", config.model);
+        assertEquals("high", config.reasoningEffort);
+        assertNull(config.contextWindow);
         verifyNoInteractions(modelCatalogService);
+    }
+
+    @Test
+    void requireCompleteConfig_rejectsAWorkBuddyExecutorWithoutModelOrEffort() {
+        ExecutorDO executor = new ExecutorDO();
+        executor.setId(9L);
+        executor.setTenantId(TENANT);
+        executor.setClientKind("WORKBUDDY_CLI");
+        executor.setLaunchConfig("{\"memoryMode\":\"platform\",\"model\":\"auto\",\"maxConcurrentDispatches\":10}");
+        executor.setConfigVersion(1);
+        when(executorDao.findById(9L)).thenReturn(executor);
+
+        BizException ex = assertThrows(BizException.class, () -> service.requireCompleteConfig(9L, TENANT));
+        assertEquals("17007", ex.getCode());
+
+        // 白名单之外的合法 ID 依旧可启动：可用性由网关在派发时决定，不再做目录校验
+        executor.setLaunchConfig("{\"memoryMode\":\"platform\",\"model\":\"retired-model\",\"reasoningEffort\":\"high\"}");
+        ExecutorLaunchConfigService.LaunchConfig freeForm = service.requireCompleteConfig(9L, TENANT);
+        assertEquals("retired-model", freeForm.model);
+        assertEquals("high", freeForm.reasoningEffort);
     }
 
     @Test
@@ -999,6 +1059,42 @@ class ExecutorLaunchConfigServiceTest {
 
         BizException ex = assertThrows(BizException.class, () -> service.requireCompleteConfig(9L, TENANT));
         assertEquals("17007", ex.getCode());
+    }
+
+    @Test
+    void workBuddyUpdateConfigValidatesAndPersistsModelAndReasoningEffort() {
+        ExecutorDO executor = executor(1L, "WORKBUDDY_CLI",
+                "{\"model\":\"auto\",\"reasoningEffort\":\"medium\",\"memoryMode\":\"platform\"}", 3);
+        when(executorDao.findById(1L)).thenReturn(executor);
+        when(executorDao.updateLaunchConfig(anyLong(), anyLong(), anyString(), anyInt(), anyLong())).thenReturn(1);
+
+        ExecutorLaunchConfigVO saved = service.updateConfig(1L, TENANT,
+                req(3, "platform", "kimi-k2.5", "xhigh", null), USER);
+
+        assertEquals("kimi-k2.5", saved.getModel());
+        assertEquals("xhigh", saved.getReasoningEffort());
+        assertNull(saved.getContextWindow());
+        ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+        verify(executorDao).updateLaunchConfig(eq(1L), eq(TENANT), json.capture(), eq(3), eq(USER));
+        assertTrue(json.getValue().contains("\"model\":\"kimi-k2.5\""), json.getValue());
+        assertTrue(json.getValue().contains("\"reasoningEffort\":\"xhigh\""), json.getValue());
+        assertFalse(json.getValue().contains("contextWindow"), json.getValue());
+
+        // 不支持的值/上下文窗口直接拒绝且不落库
+        BizException badEffort = assertThrows(BizException.class, () -> service.updateConfig(1L, TENANT,
+                req(3, "platform", "kimi-k2.5", "none", null), USER));
+        assertEquals("27003", badEffort.getCode());
+        BizException badContext = assertThrows(BizException.class, () -> service.updateConfig(1L, TENANT,
+                req(3, "platform", "kimi-k2.5", "high", "260000"), USER));
+        assertEquals("10001", badContext.getCode());
+        verify(executorDao).updateLaunchConfig(anyLong(), anyLong(), anyString(), anyInt(), anyLong());
+
+        // 白名单之外但语法合法的模型 ID 可以保存，ultracode 也是合法强度
+        ExecutorLaunchConfigVO freeForm = service.updateConfig(1L, TENANT,
+                req(4, "platform", "deepseek-v4.1-flash", "ultracode", null), USER);
+        assertEquals("deepseek-v4.1-flash", freeForm.getModel());
+        assertEquals("ultracode", freeForm.getReasoningEffort());
+        verify(executorDao, atLeastOnce()).updateLaunchConfig(anyLong(), anyLong(), anyString(), anyInt(), anyLong());
     }
 
 }

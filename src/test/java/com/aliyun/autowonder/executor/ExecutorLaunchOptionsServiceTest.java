@@ -167,23 +167,75 @@ class ExecutorLaunchOptionsServiceTest {
     }
 
     @Test
-    void workBuddyLaunchOptionsExposeNoModelCatalogAndKeepPlatformDefaults() {
+    void workBuddyLaunchOptionsExposeCliModelsAndEffortLevelsWithoutContextWindows() {
         ExecutorLaunchOptionsVO vo = service.launchOptions(WORKSPACE, "workbuddy_cli");
 
         assertEquals("WORKBUDDY_CLI", vo.getClientKind());
         assertEquals("workbuddy", vo.getProvider());
-        assertTrue(vo.getModels().isEmpty());
-        assertTrue(vo.getReasoningEfforts().isEmpty());
+        assertEquals(List.of("auto", "deepseek-v3-2-volc", "glm-5.0", "glm-5.0-turbo", "glm-5.1", "glm-5v-turbo",
+                "kimi-k2.5", "minimax-m2.7", "glm-4.7", "deepseek-v4.1-flash", "glm-5.3-flash", "hy4.1-flash",
+                "minimax-m3.1-flash", "mimo-v2.6-pro", "kimi-k3.2-flash", "deepseek-v4.1-flash-paid",
+                "glm-5.3-flash-paid", "hy4.1-flash-paid"), values(vo.getModels()));
+        assertEquals("自动（默认）", vo.getModels().get(0).getLabel());
+        assertEquals("glm-5.1", vo.getModels().stream().filter(m -> "glm-5.1".equals(m.getValue()))
+                .findFirst().orElseThrow().getLabel());
+        assertEquals(List.of("minimal", "low", "medium", "high", "xhigh", "max", "ultracode"),
+                values(vo.getReasoningEfforts()));
+        assertEquals("最低", vo.getReasoningEfforts().get(0).getLabel());
         assertTrue(vo.getContextWindows().isEmpty());
-        assertNull(vo.getDefaultModel());
-        assertNull(vo.getDefaultCreateModel());
-        assertNull(vo.getDefaultReasoningEffort());
+        assertEquals("auto", vo.getDefaultModel());
+        assertEquals("auto", vo.getDefaultCreateModel());
+        assertEquals("medium", vo.getDefaultReasoningEffort());
         assertNull(vo.getDefaultContextWindow());
         assertEquals("platform", vo.getDefaultMemoryMode());
         assertEquals(List.of("platform", "provider-local", "none"),
                 values(vo.getMemoryModes()));
         assertNull(vo.getModelCatalogLastSuccessfulAt());
         verify(modelCatalogService, never()).read(anyLong(), anyString());
+    }
+
+    @Test
+    void workBuddyModelsCanBeConfiguredAndAlwaysKeepAutoFirst() {
+        ExecutorLaunchOptionsService custom =
+                new ExecutorLaunchOptionsService(modelCatalogService, " glm-5.1 , glm-5.1 , future-model ");
+        assertEquals(List.of("auto", "glm-5.1", "future-model"), values(custom.models(WORKSPACE, "workbuddy")));
+
+        ExecutorLaunchOptionsService blank =
+                new ExecutorLaunchOptionsService(modelCatalogService, "  ");
+        assertEquals(values(new ExecutorLaunchOptionsService(modelCatalogService).models(WORKSPACE, "workbuddy")),
+                values(blank.models(WORKSPACE, "workbuddy")));
+    }
+
+    @Test
+    void workBuddyReasoningEffortDefaultsToMediumAndRejectsUnknownLevels() {
+        assertEquals("medium", service.resolveWorkbuddyReasoningEffort(null));
+        assertEquals("medium", service.resolveWorkbuddyReasoningEffort("  "));
+        assertEquals("minimal", service.resolveWorkbuddyReasoningEffort(" minimal "));
+        assertEquals("max", service.resolveWorkbuddyReasoningEffort("max"));
+        assertEquals("ultracode", service.resolveWorkbuddyReasoningEffort(" ultracode "));
+
+        BizException none = assertThrows(BizException.class, () -> service.resolveWorkbuddyReasoningEffort("none"));
+        assertEquals("27003", none.getCode());
+        assertThrows(BizException.class, () -> service.resolveWorkbuddyReasoningEffort("ultra"));
+    }
+
+    @Test
+    void providerHelpersClassifyWorkBuddyAsModelConfigurableOnly() {
+        assertTrue(ExecutorLaunchOptionsService.isWorkbuddy("workbuddy"));
+        assertFalse(ExecutorLaunchOptionsService.isWorkbuddy("qoder"));
+        assertTrue(ExecutorLaunchOptionsService.supportsModelOptions("workbuddy"));
+        assertTrue(ExecutorLaunchOptionsService.supportsModelOptions("qoder"));
+        assertTrue(ExecutorLaunchOptionsService.supportsModelOptions("qodercn"));
+        assertFalse(ExecutorLaunchOptionsService.supportsModelOptions("claude"));
+        assertFalse(ExecutorLaunchOptionsService.isQoderFamily("workbuddy"));
+
+        // Model ids are syntactic only: the gateway decides availability at dispatch time.
+        assertTrue(ExecutorLaunchOptionsService.isValidWorkbuddyModelId("deepseek-v4.1-flash"));
+        assertTrue(ExecutorLaunchOptionsService.isValidWorkbuddyModelId("team/private-model_x9:2"));
+        assertFalse(ExecutorLaunchOptionsService.isValidWorkbuddyModelId("bad model!"));
+        assertFalse(ExecutorLaunchOptionsService.isValidWorkbuddyModelId("bad\nmodel"));
+        assertFalse(ExecutorLaunchOptionsService.isValidWorkbuddyModelId(null));
+        assertFalse(ExecutorLaunchOptionsService.isValidWorkbuddyModelId("x".repeat(201)));
     }
 
     @Test
@@ -225,7 +277,10 @@ class ExecutorLaunchOptionsServiceTest {
     @Test
     void modelsReturnsNothingForProvidersWithoutAModelCatalog() {
         assertEquals(List.of(), service.models(WORKSPACE, "claude"));
-        assertEquals(List.of(), service.models(WORKSPACE, "workbuddy"));
+        assertEquals(List.of("auto", "deepseek-v3-2-volc", "glm-5.0", "glm-5.0-turbo", "glm-5.1", "glm-5v-turbo",
+                "kimi-k2.5", "minimax-m2.7", "glm-4.7", "deepseek-v4.1-flash", "glm-5.3-flash", "hy4.1-flash",
+                "minimax-m3.1-flash", "mimo-v2.6-pro", "kimi-k3.2-flash", "deepseek-v4.1-flash-paid",
+                "glm-5.3-flash-paid", "hy4.1-flash-paid"), values(service.models(WORKSPACE, "workbuddy")));
         verify(modelCatalogService, never()).read(anyLong(), anyString());
     }
 

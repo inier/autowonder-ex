@@ -14,12 +14,12 @@ WorkBuddy CLI）作为执行引擎，通过 AutoWonder 执行器 WebSocket 协�
 
 ## 支持的 provider
 
-| provider | 默认 CLI | 允许工具参数 | `--model` | 探测说明 |
-|---|---|---|---|---|
-| `claude` | `claude` | `--allowedTools` | 支持 | PATH；开发环境回退 `~/project/claude-code-best/claude-code/dist/cli-node.js` |
-| `qoder` | `qodercli` | `--allowed-tools` | 支持 | PATH（Windows 兼容 `.cmd/.exe/.bat`） |
-| `qoder-cn` | `qoderclicn` | `--allowed-tools` | 支持 | 同上 |
-| `workbuddy` | `codebuddy` | `--allowedTools` | 支持 | 见下方探测顺序 |
+| provider | 默认 CLI | 允许工具参数 | `--model` | 推理强度 | 探测说明 |
+|---|---|---|---|---|---|
+| `claude` | `claude` | `--allowedTools` | 支持 | — | PATH；开发环境回退 `~/project/claude-code-best/claude-code/dist/cli-node.js` |
+| `qoder` | `qodercli` | `--allowed-tools` | 支持 | — | PATH（Windows 兼容 `.cmd/.exe/.bat`） |
+| `qoder-cn` | `qoderclicn` | `--allowed-tools` | 支持 | — | 同上 |
+| `workbuddy` | `codebuddy` | `--allowedTools` | 支持 | `--effort`（`minimal\|low\|medium\|high\|xhigh\|max\|ultracode`） | 见下方探测顺序 |
 
 别名（与平台 `CliProvider` 一致）：`claude-code`→`claude`；`qoder-cli`/`qodercli`→`qoder`；
 `qoder_cn`/`qodercn`/`qoderclicn`→`qoder-cn`；`workbuddy-cli`/`workbuddycli`/`codebuddy`/`codebuddy-code`/`cbc`→`workbuddy`。
@@ -38,6 +38,17 @@ WorkBuddy CLI）作为执行引擎，通过 AutoWonder 执行器 WebSocket 协�
 入口是 `#!/usr/bin/env node` 脚本时自动用 `node`（`--node-binary` / `AWCE_NODE_BINARY`，默认 `node`）启动；
 Windows 下 `.cmd/.bat` 通过 `cmd /c` 启动。
 
+WorkBuddy 桌面安装包的 `cli/dist` 只解包了 headless 用的 `codebuddy-lite-wb.mjs`，因此 runtime 在
+`provider=workbuddy` 启动子进程时会**按需**注入 `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`（外部已显式设置时不覆盖）：
+仅当解析出的 CLI 入口是脚本（`cmd /c <script>` 或 `node <script>`）且其相对路径
+`dirname(脚本)/../dist/codebuddy-lite-wb.mjs`（即桌面版 `cli/dist/` 布局）真实存在时才注入——
+独立 npm 安装的 CodeBuddy Code 携带完整 bundle，注入反而会破坏启动。缺失该 bundle 且不注入时，
+`bin/codebuddy` 会因找不到完整 bundle 直接 `MODULE_NOT_FOUND`。另外 WorkBuddy CLI 的登录态与桌面端
+相互独立：首次使用需在 CLI 侧完成登录（`codebuddy login`，或提供 `CODEBUDDY_API_KEY` /
+`CODEBUDDY_AUTH_TOKEN` / `CODEBUDDY_AUTH_FILE_PATH`；中国版使用 `CODEBUDDY_API_KEY` 时还需设置
+`CODEBUDDY_INTERNET_ENVIRONMENT=internal`）；未登录时 CLI 会在首轮返回
+`Authentication required. Please use /login command to sign in to your account`。
+
 ## 启动方式
 
 平台为 `WORKBUDDY_CLI` 执行器生成的命令形如：
@@ -49,7 +60,9 @@ npx -y autowonder-cli-executor connect \
   --executor-id <id> \
   --provider workbuddy \
   --memory-mode platform \
-  --max-tasks 10
+  --max-tasks 10 \
+  --model glm-5.1 \
+  --reasoning-effort high
 ```
 
 也支持直接用仓库内构建产物启动：
@@ -69,11 +82,12 @@ node dist/main.js connect --ws-url ws://127.0.0.1:7001/ws/executor \
 | `--executor-id` | `AWCE_EXECUTOR_ID` | 执行器 ID |
 | `--provider` | `AWCE_PROVIDER` | `claude`（默认）/`qoder`/`qoder-cn`/`workbuddy` |
 | `--model` | `AWCE_AGENT_MODEL` | 传给 CLI 的 `--model` |
+| `--reasoning-effort` | `AWCE_REASONING_EFFORT` | 推理强度；`workbuddy` 映为 `--effort`，其他 provider 忽略 |
 | `--max-tasks` | `AWCE_MAX_CONCURRENT` | 并发容量，1..50，默认 1 |
 | `--workspace-root` | `AWCE_WORKSPACE_ROOT` | 任务包与产物根目录，默认 `~/.awce/capsules` |
 | `--name` | `AWCE_DAEMON_NAME` | daemon 显示名（仅日志） |
 | `--memory-mode` | `AWCE_MEMORY_MODE` | 平台下发值（仅记录） |
-| `--reasoning-effort` / `--context-window` | — | 接受但当前不传给 CLI（Qoder 专属选项） |
+| `--context-window` | — | 接受但不传给 CLI（WorkBuddy CLI 无上下文窗口参数） |
 | `--agent-bin` | `AWCE_AGENT_BIN` | 覆盖引擎二进制：路径、`node::<path>` 或 `命令 参数...` |
 | `--node-binary` | `AWCE_NODE_BINARY` | 运行 node 脚本的 Node 可执行文件，默认 `node` |
 | `--log-level` | `AWCE_LOG_LEVEL` | `debug|info|warn|error`，默认 `info` |

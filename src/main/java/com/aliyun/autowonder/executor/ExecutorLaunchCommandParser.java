@@ -26,21 +26,37 @@ final class ExecutorLaunchCommandParser {
         Map<String, String> expected = flags(baselineArgv);
         for (String key : List.of("ws-url", "token", "executor-id", "provider")) {
             if (!Objects.equals(flags.get(key), expected.get(key))) {
-                throw BizException.keyed(ErrorCode.PARAM_INVALID, "executor.command.identity_changed", null,
-                        "连接地址、Token、执行器 ID 和客户端类型不允许通过在线命令修改");
+                throw identityChanged();
             }
         }
         for (String key : List.of("memory-mode", "max-tasks", "model", "reasoning-effort", "context-window")) {
             if (expected.containsKey(key) && !flags.containsKey(key)) throw invalid();
         }
-        String runtimeVersion = argv.get(2).substring(argv.get(2).startsWith("@alicloud/")
-                ? "@alicloud/autowonder@".length() : "autowonder@".length());
-        if (!runtimeVersion.matches("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)")
-                || RuntimeVersion.compare(runtimeVersion, runtimeVersion).isEmpty()) throw invalid();
+        // The official runtime spec embeds its version (autowonder@X.Y.Z / @alicloud/autowonder@X.Y.Z): only its
+        // version may be changed. A custom multi-CLI runtime spec (WorkBuddy CLI) carries no version and must stay
+        // byte-identical, so an edited command can never swap the runtime package or pin the wrong one.
+        String runtimeSpec = argv.get(2);
+        String baselineSpec = baselineArgv.get(2);
+        boolean officialBaseline = baselineSpec.startsWith("@alicloud/autowonder@")
+                || baselineSpec.startsWith("autowonder@");
+        String parsedVersion = null;
+        if (officialBaseline) {
+            if (runtimeSpec.startsWith("@alicloud/autowonder@")) {
+                parsedVersion = runtimeSpec.substring("@alicloud/autowonder@".length());
+            } else if (runtimeSpec.startsWith("autowonder@")) {
+                parsedVersion = runtimeSpec.substring("autowonder@".length());
+            } else {
+                throw identityChanged();
+            }
+            if (!parsedVersion.matches("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)")
+                    || RuntimeVersion.compare(parsedVersion, parsedVersion).isEmpty()) throw invalid();
+        } else if (!runtimeSpec.equals(baselineSpec)) {
+            throw identityChanged();
+        }
         var result = new UpdateExecutorLaunchConfigRequest();
         result.setVersion(version);
         // 只在版本被明确修改时固定版本，保存其他参数时保留已有的版本选择方式。
-        result.setRuntimeVersion(baselineArgv.get(2).endsWith("@" + runtimeVersion) ? null : runtimeVersion);
+        result.setRuntimeVersion(parsedVersion == null || baselineArgv.get(2).endsWith("@" + parsedVersion) ? null : parsedVersion);
         result.setWorkspaceRoot(flags.getOrDefault("workspace-root", ""));
         result.setDaemonName(flags.getOrDefault("name", ""));
         result.setDebug(flags.containsKey("debug"));
@@ -59,7 +75,7 @@ final class ExecutorLaunchCommandParser {
     private static Map<String, String> flags(List<String> argv) {
         if (argv.size() < 4 || !"npx".equals(argv.get(0))
                 || !("-y".equals(argv.get(1)) || "--yes".equals(argv.get(1)))
-                || !(argv.get(2).startsWith("autowonder@") || argv.get(2).startsWith("@alicloud/autowonder@")) || !"connect".equals(argv.get(3))) throw invalid();
+                || argv.get(2).isBlank() || argv.get(2).startsWith("-") || !"connect".equals(argv.get(3))) throw invalid();
         Map<String, String> result = new HashMap<>();
         for (int index = 4; index < argv.size(); index++) {
             String argument = argv.get(index);
@@ -120,6 +136,11 @@ final class ExecutorLaunchCommandParser {
         if (started) result.add(word.toString());
         if (!result.isEmpty() && "NODE_USE_SYSTEM_CA=1".equals(result.get(0))) result.remove(0);
         return result;
+    }
+
+    private static BizException identityChanged() {
+        return BizException.keyed(ErrorCode.PARAM_INVALID, "executor.command.identity_changed", null,
+                "连接地址、Token、执行器 ID 和客户端类型不允许通过在线命令修改");
     }
 
     private static BizException invalid() {

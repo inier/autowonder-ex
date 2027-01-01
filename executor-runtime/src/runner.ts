@@ -1,8 +1,9 @@
 // Runner: spawn the selected CLI engine headless against the capsule workspace.
 
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Capsule } from './capsule.js';
 import {
   buildAgentInvocation,
@@ -15,6 +16,7 @@ export interface RunnerOptions {
   readonly agentBin: string;          // explicit override; empty → provider default binary
   readonly nodeBinary: string;
   readonly agentModel: string | undefined;
+  readonly reasoningEffort?: string | undefined;
   readonly mcpConfigPath: string;
   readonly timeoutMs: number;         // step budget, from the dispatch/step config
   readonly onProgress: (summary: string) => void;
@@ -40,6 +42,29 @@ export interface RunnerResult {
   readonly paused: boolean;
 }
 
+/**
+ * Desktop WorkBuddy installs ship the headless CLI as the lite-wb bundle; without this flag
+ * `bin/codebuddy` tries to require the full TUI bundle (not packaged) and exits with MODULE_NOT_FOUND.
+ * A standalone `@tencent-ai/codebuddy-code` install carries no lite-wb bundle, so the flag must NOT be
+ * forced there — only inject it when the resolved engine's sibling dist actually ships the lite bundle.
+ */
+function workbuddyLiteBundleEnv(command: string, args: readonly string[], nodeBinary: string): NodeJS.ProcessEnv | undefined {
+  let scriptPath: string | undefined;
+  if (/^\/c$/i.test(args[0] ?? '') && args.length > 1) {
+    scriptPath = args[1]; // cmd /c <script> (Windows .cmd/.bat wrappers)
+  } else if (args.length > 0 && (command === nodeBinary || command === 'node')) {
+    scriptPath = args[0]; // node <script> (WorkBuddy's shebang entry)
+  }
+  if (!scriptPath) return undefined;
+  try {
+    return existsSync(join(dirname(scriptPath), '..', 'dist', 'codebuddy-lite-wb.mjs'))
+      ? { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runAgent(capsule: Capsule, prompt: string, options: RunnerOptions): Promise<RunnerResult> {
   await mkdir(capsule.workspaceDir, { recursive: true });
   await mkdir(join(capsule.artifactsDir, 'deliverables'), { recursive: true });
@@ -60,18 +85,28 @@ export async function runAgent(capsule: Capsule, prompt: string, options: Runner
     mcpConfigPath: options.mcpConfigPath,
     ...(options.resumeSessionId !== undefined ? { resumeSessionId: options.resumeSessionId } : {}),
     ...(options.agentModel !== undefined ? { model: options.agentModel } : {}),
+    ...(options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {}),
   });
   const { command, args } = invocation;
 
   options.onProgress(
     `agent.started provider=${options.provider} bin=${command} model=${options.agentModel ?? 'default'}`
+    + (options.reasoningEffort ? ` effort=${options.reasoningEffort}` : '')
     + (options.resumeSessionId ? ` resume=${options.resumeSessionId}` : ''));
 
 
   return await new Promise<RunnerResult>((resolve) => {
+    const baseEnv = options.env ?? process.env;
+    const childEnv: NodeJS.ProcessEnv = {
+      ...baseEnv,
+      NO_COLOR: '1',
+      ...(options.provider === 'workbuddy' && !baseEnv.CODEBUDDY_FORCE_LITE_WB_BUNDLE
+        ? workbuddyLiteBundleEnv(command, args, options.nodeBinary)
+        : {}),
+    };
     const child = spawn(command, args, {
       cwd: capsule.root, // agent works inside the capsule; deliverables under artifacts/
-      env: { ...(options.env ?? process.env), NO_COLOR: '1' },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 

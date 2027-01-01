@@ -93,6 +93,7 @@ const MOCK_POWERSHELL_UTF8_PREAMBLE = '[Console]::OutputEncoding = [System.Text.
 const MOCK_PROVIDERS: Record<string, string> = {
   QODER_CN_CLI: 'qodercn',
   QODER_CLI: 'qoder',
+  WORKBUDDY_CLI: 'workbuddy',
   CLAUDE_CODE: 'claude',
   CODEX_CLI: 'codex',
   CURSOR_CLI: 'cursor',
@@ -116,6 +117,14 @@ function isQoderProvider(provider: string): boolean {
   return provider === 'qoder' || provider === 'qodercn';
 }
 
+function isWorkbuddyProvider(provider: string): boolean {
+  return provider === 'workbuddy';
+}
+
+function hasModelOptionsProvider(provider: string): boolean {
+  return isQoderProvider(provider) || isWorkbuddyProvider(provider);
+}
+
 type LaunchCommandBody = {
   os?: string | null;
   debug?: boolean | null;
@@ -128,11 +137,15 @@ type LaunchCommandBody = {
 
 const LAUNCH_OVERRIDE_KEYS = ['model', 'reasoningEffort', 'contextWindow', 'memoryMode'] as const;
 
-// 返回缺失项描述，配置完整时返回 null；Qoder 系要求四个启动值齐全，其余只要求记忆模式
+// 返回缺失项描述，配置完整时返回 null；Qoder 系要求四项启动值齐全，
+// WorkBuddy CLI 只要求模型与推理强度（没有上下文窗口参数），其余只要求记忆模式
 function incompleteConfigReason(stored: StoredLaunchConfig, provider: string): string | null {
   if (!stored.memoryMode) return '缺少记忆模式';
   if (isQoderProvider(provider) && (!stored.model || !stored.reasoningEffort || !stored.contextWindow)) {
     return '缺少 Qoder 启动参数';
+  }
+  if (isWorkbuddyProvider(provider) && (!stored.model || !stored.reasoningEffort)) {
+    return '缺少 WorkBuddy 启动参数';
   }
   return null;
 }
@@ -159,6 +172,9 @@ function buildMockLaunchCommand(id: number, stored: StoredLaunchConfig, fixture:
     argv.push('--model', stored.model as string,
       '--reasoning-effort', stored.reasoningEffort as string,
       '--context-window', stored.contextWindow as string);
+  } else if (isWorkbuddyProvider(provider)) {
+    argv.push('--model', stored.model as string,
+      '--reasoning-effort', stored.reasoningEffort as string);
   }
   if (stored.workspaceRoot) argv.push('--workspace-root', `'${stored.workspaceRoot.replace(/'/g, "'\\''")}'`);
   if (stored.daemonName) argv.push('--name', `'${stored.daemonName.replace(/'/g, "'\\''")}'`);
@@ -171,8 +187,8 @@ function buildMockLaunchCommand(id: number, stored: StoredLaunchConfig, fixture:
     clientKind: fixture.clientKind,
     provider,
     memoryMode: stored.memoryMode,
-    model: isQoder ? stored.model : null,
-    reasoningEffort: isQoder ? stored.reasoningEffort : null,
+    model: hasModelOptionsProvider(provider) ? stored.model : null,
+    reasoningEffort: hasModelOptionsProvider(provider) ? stored.reasoningEffort : null,
     contextWindow: isQoder ? stored.contextWindow : null,
     wsUrl: MOCK_WS_URL,
     runtimeVersion,

@@ -7613,14 +7613,23 @@ class McpToolServiceTest {
     }
 
     @Test
-    void getExecutorLaunchOptionsForWorkBuddyOmitsQoderCatalogFields() {
+    void getExecutorLaunchOptionsForWorkBuddyExposesCliModelsAndEffortWithoutContextWindows() {
         ExecutorLaunchOptionsVO options = (ExecutorLaunchOptionsVO) call(principal,
                 "autowonder.get_executor_launch_options", Map.of("clientKind", "WORKBUDDY_CLI"));
 
         assertEquals("WORKBUDDY_CLI", options.getClientKind());
         assertEquals("workbuddy", options.getProvider());
-        assertTrue(options.getModels().isEmpty());
-        assertNull(options.getDefaultModel());
+        assertEquals(List.of("auto", "deepseek-v3-2-volc", "glm-5.0", "glm-5.0-turbo", "glm-5.1", "glm-5v-turbo",
+                        "kimi-k2.5", "minimax-m2.7", "glm-4.7", "deepseek-v4.1-flash", "glm-5.3-flash", "hy4.1-flash",
+                        "minimax-m3.1-flash", "mimo-v2.6-pro", "kimi-k3.2-flash", "deepseek-v4.1-flash-paid",
+                        "glm-5.3-flash-paid", "hy4.1-flash-paid"),
+                options.getModels().stream().map(SelectOptionVO::getValue).toList());
+        assertEquals(List.of("minimal", "low", "medium", "high", "xhigh", "max", "ultracode"),
+                options.getReasoningEfforts().stream().map(SelectOptionVO::getValue).toList());
+        assertTrue(options.getContextWindows().isEmpty());
+        assertEquals("auto", options.getDefaultModel());
+        assertEquals("medium", options.getDefaultReasoningEffort());
+        assertNull(options.getDefaultContextWindow());
         assertEquals("platform", options.getDefaultMemoryMode());
         verifyNoInteractions(providerModelCatalogService);
     }

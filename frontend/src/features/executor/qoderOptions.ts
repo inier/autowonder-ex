@@ -84,3 +84,85 @@ export function resolveQoderLaunchOptions(model: string, current: Partial<QoderL
       ? current.contextWindow! : options.defaultContextWindow,
   };
 }
+
+// --- WorkBuddy CLI -------------------------------------------------------------------------------------------
+// WorkBuddy CLI has no live catalog: these ids are only suggestions (CLI-help ids plus ids verified against the
+// WorkBuddy gateway — mirror of the backend DEFAULT_WORKBUDDY_MODELS). Any syntactically valid model id is accepted,
+// the page therefore offers a free-text combo. Levels are those accepted by `--effort`; there is no context-window flag.
+
+export const WORKBUDDY_DEFAULT_REASONING_EFFORT = 'medium';
+const WORKBUDDY_REASONING_EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
+
+const WORKBUDDY_SUGGESTED_MODELS = [
+  'deepseek-v3-2-volc', 'glm-5.0', 'glm-5.0-turbo', 'glm-5.1', 'glm-5v-turbo', 'kimi-k2.5', 'minimax-m2.7', 'glm-4.7',
+  'deepseek-v4.1-flash', 'glm-5.3-flash', 'hy4.1-flash', 'minimax-m3.1-flash', 'mimo-v2.6-pro', 'kimi-k3.2-flash',
+  'deepseek-v4.1-flash-paid', 'glm-5.3-flash-paid', 'hy4.1-flash-paid',
+];
+
+export function workbuddyModelOptions(): QoderSelectOption[] {
+  return [
+    { value: 'auto', label: i18n.t('executor:modelAuto') },
+    ...WORKBUDDY_SUGGESTED_MODELS.map((id) => ({ value: id, label: id })),
+  ];
+}
+
+export function workbuddyReasoningOptions(): QoderSelectOption[] {
+  return [
+    { value: 'minimal', label: i18n.t('executor:reasonMinimal') },
+    { value: 'low', label: i18n.t('executor:reasonLow') },
+    { value: 'medium', label: i18n.t('executor:reasonMedium') },
+    { value: 'high', label: i18n.t('executor:reasonHigh') },
+    { value: 'xhigh', label: i18n.t('executor:reasonExtraHigh') },
+    { value: 'max', label: i18n.t('executor:reasonMax') },
+    { value: 'ultracode', label: i18n.t('executor:reasonUltracode') },
+  ];
+}
+
+export function isWorkbuddyKind(kind?: string | null): boolean {
+  return kind === 'WORKBUDDY_CLI';
+}
+
+/** Client kinds whose launch config persists a model / reasoning effort (and, for Qoder, a context window). */
+export function isModelConfigurableKind(kind?: string | null): boolean {
+  return kind === 'QODER_CLI' || kind === 'QODER_CN_CLI' || kind === 'WORKBUDDY_CLI';
+}
+
+/** Only the Qoder family exposes a context-window flag; WorkBuddy CLI has none. */
+export function supportsContextWindowKind(kind?: string | null): boolean {
+  return kind === 'QODER_CLI' || kind === 'QODER_CN_CLI';
+}
+
+export function modelOptionsForKind(kind: string | null | undefined, catalog?: ExecutorModelCatalogModel[] | null): QoderSelectOption[] {
+  if (isWorkbuddyKind(kind)) return workbuddyModelOptions();
+  if (supportsContextWindowKind(kind)) return resolveQoderModelOptions(catalog);
+  return [];
+}
+
+export function reasoningOptionsForKind(kind: string | null | undefined): QoderSelectOption[] {
+  if (isWorkbuddyKind(kind)) return workbuddyReasoningOptions();
+  if (supportsContextWindowKind(kind)) return qoderOptionsForModel('auto').reasoningEfforts;
+  return [];
+}
+
+export function contextWindowOptionsForKind(kind: string | null | undefined): QoderSelectOption[] {
+  return supportsContextWindowKind(kind) ? qoderOptionsForModel('auto').contextWindows : [];
+}
+
+export type ModelSelectionPatch = { model: string; reasoningEffort: string; contextWindow?: string };
+
+/** Patch applied when the selected model (or client kind) changes in the create / startup dialogs. */
+export function applyModelSelection(
+  kind: string | null | undefined,
+  model: string,
+  current: { reasoningEffort?: string; contextWindow?: string },
+): ModelSelectionPatch {
+  if (isWorkbuddyKind(kind)) {
+    return {
+      model,
+      reasoningEffort: current.reasoningEffort && WORKBUDDY_REASONING_EFFORT_VALUES.includes(current.reasoningEffort)
+        ? current.reasoningEffort : WORKBUDDY_DEFAULT_REASONING_EFFORT,
+    };
+  }
+  return resolveQoderLaunchOptions(model, current);
+}
+

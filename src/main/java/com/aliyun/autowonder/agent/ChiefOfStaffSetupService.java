@@ -92,8 +92,11 @@ public class ChiefOfStaffSetupService {
         try {
             var config=launchConfigs.readStoredConfig(executor.getId(),executor.getTenantId());
             if (config.getMemoryMode()==null || config.getMemoryMode().isBlank()) return false;
-            return !com.aliyun.autowonder.executor.ExecutorLaunchOptionsService.isQoderFamily(
-                    com.aliyun.autowonder.executor.ExecutorLaunchOptionsService.resolveProvider(executor.getClientKind()))
+            String provider=com.aliyun.autowonder.executor.ExecutorLaunchOptionsService.resolveProvider(executor.getClientKind());
+            if (com.aliyun.autowonder.executor.ExecutorLaunchOptionsService.isWorkbuddy(provider))
+                return config.getModel()!=null && !config.getModel().isBlank()
+                        && config.getReasoningEffort()!=null && !config.getReasoningEffort().isBlank();
+            return !com.aliyun.autowonder.executor.ExecutorLaunchOptionsService.isQoderFamily(provider)
                     || (config.getModel()!=null && !config.getModel().isBlank()
                     && config.getReasoningEffort()!=null && !config.getReasoningEffort().isBlank()
                     && config.getContextWindow()!=null && !config.getContextWindow().isBlank());

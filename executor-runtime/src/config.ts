@@ -18,6 +18,8 @@ export interface AwceConfig {
   /** Explicit engine binary/command override ('' means provider default). */
   readonly agentBin: string;
   readonly agentModel: string | undefined;
+  /** Reasoning effort forwarded to engines that accept one (WorkBuddy CLI: --effort). */
+  readonly reasoningEffort: string | undefined;
   readonly nodeBinary: string;
   readonly workspaceRoot: string;
   readonly maxConcurrent: number;
@@ -151,6 +153,7 @@ export function configFromOptions(
     provider,
     agentBin: (options.agentBin ?? envValue(env, 'AWCE_AGENT_BIN') ?? '').trim(),
     agentModel: options.model?.trim() || envValue(env, 'AWCE_AGENT_MODEL'),
+    reasoningEffort: options.reasoningEffort?.trim() || envValue(env, 'AWCE_REASONING_EFFORT'),
     nodeBinary: options.nodeBinary?.trim() || envValue(env, 'AWCE_NODE_BINARY') || 'node',
     workspaceRoot:
       options.workspaceRoot?.trim() || envValue(env, 'AWCE_WORKSPACE_ROOT') || join(home, '.awce', 'capsules'),
@@ -177,8 +180,8 @@ export function authenticatedWsUrl(config: AwceConfig): string {
 /** HTTP base derived from the WS URL, for frame-provided relative paths. */
 export function httpBase(config: AwceConfig): string {
   return config.wsUrl
-    .replace(/^ws:/, 'http://')
-    .replace(/^wss:/, 'https://')
+    .replace(/^ws:/, 'http:')
+    .replace(/^wss:/, 'https:')
     .replace(/\/ws\/executor$/, '');
 }
 
@@ -186,12 +189,12 @@ export const USAGE = `autowonder-cli-executor ${RUNTIME_VERSION}
 
 Usage:
   autowonder-cli-executor connect --ws-url <url> --token <token> --executor-id <id> \\
-    [--provider claude|qoder|qoder-cn|workbuddy] [--model <id>] [--max-tasks <n>] \\
-    [--workspace-root <dir>] [--name <daemon-name>] [--memory-mode <mode>] \\
+    [--provider claude|qoder|qoder-cn|workbuddy] [--model <id>] [--reasoning-effort <level>] \\
+    [--max-tasks <n>] [--workspace-root <dir>] [--name <daemon-name>] [--memory-mode <mode>] \\
     [--agent-bin <path-or-command>] [--node-binary <node>] [--debug]
 
 Environment fallbacks: AWCE_WS_URL, AWCE_EXECUTOR_TOKEN, AWCE_EXECUTOR_ID,
-AWCE_PROVIDER, AWCE_AGENT_BIN, AWCE_AGENT_MODEL, AWCE_WORKSPACE_ROOT,
-AWCE_MAX_CONCURRENT, AWCE_LOG_LEVEL, AWCE_NODE_BINARY, WORKBUDDY_CLI_PATH,
-CODEBUDDY_CLI_PATH.
+AWCE_PROVIDER, AWCE_AGENT_BIN, AWCE_AGENT_MODEL, AWCE_REASONING_EFFORT,
+AWCE_WORKSPACE_ROOT, AWCE_MAX_CONCURRENT, AWCE_LOG_LEVEL, AWCE_NODE_BINARY,
+WORKBUDDY_CLI_PATH, CODEBUDDY_CLI_PATH.
 `;

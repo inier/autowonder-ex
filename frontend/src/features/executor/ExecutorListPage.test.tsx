@@ -380,7 +380,7 @@ describe('ExecutorListPage', () => {
     expect(created).toEqual({ name: '<b>我的机器</b>', clientKind: 'QODER_CN_CLI', memoryMode: 'provider-local', maxConcurrentDispatches: 5, model: 'ultimate', reasoningEffort: 'low', contextWindow: '1000000' });
   }, 15_000);
 
-  it('creates a WorkBuddy CLI executor without submitting Qoder model fields', async () => {
+  it('creates a WorkBuddy CLI executor with model and reasoning effort but no context window', async () => {
     await i18n.changeLanguage('zh-CN');
     const user = userEvent.setup();
     let created: Record<string, unknown> | undefined;
@@ -399,11 +399,42 @@ describe('ExecutorListPage', () => {
     await user.click(await screen.findByText('全栈开发（开发+评审双人组）'));
     await user.click(within(dialog).getByRole('button', { name: 'WorkBuddy CLI' }));
     expect(within(dialog).queryByText('Qoder 模型')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('上下文窗口')).not.toBeInTheDocument();
+    // WorkBuddy CLI 可配置模型与推理强度；模型列表来自 CLI 自带列表，默认 auto / medium
+    await selectInForm(user, dialog, '模型', 'glm-5.1');
     await user.click(within(dialog).getByRole('button', { name: 'OK' }));
     await waitFor(() => expect(created).toBeDefined());
     expect(created).toEqual({
       name: 'workbuddy-machine', clientKind: 'WORKBUDDY_CLI', memoryMode: 'platform', maxConcurrentDispatches: 10,
+      model: 'glm-5.1', reasoningEffort: 'medium',
     });
+  }, 15_000);
+
+  it('accepts a free-typed WorkBuddy model id in the create dialog', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const user = userEvent.setup();
+    let created: Record<string, unknown> | undefined;
+    server.use(
+      mockSameNameAgents(), ...mockSquadApis(), mockEmptyExecutors(),
+      http.post('/api/agents/40170/executors', async ({ request }) => {
+        created = await request.json() as Record<string, unknown>;
+        return HttpResponse.json({ success: true, data: { id: 20002, agentId: 40170, ...created, token: 'unchanged-token', configVersion: 1 } });
+      }),
+    );
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: /新建执行器/ }));
+    const dialog = await findModalByTitle('新建执行器');
+    await user.type(within(dialog).getByLabelText('执行器名称'), 'workbuddy-free-model');
+    await user.click(within(dialog).getByRole('combobox', { name: '归属 Agent' }));
+    await user.click(await screen.findByText('全栈开发（开发+评审双人组）'));
+    await user.click(within(dialog).getByRole('button', { name: 'WorkBuddy CLI' }));
+    // WorkBuddy 模型是自由输入（网关决定可用性）：不在建议列表里的 ID 也要能保存
+    const modelInput = within(dialog).getByLabelText('模型') as HTMLInputElement;
+    await act(async () => { await user.clear(modelInput); });
+    await act(async () => { await user.type(modelInput, 'team-private-model_x9'); });
+    await user.click(within(dialog).getByRole('button', { name: 'OK' }));
+    await waitFor(() => expect(created).toBeDefined());
+    expect(created).toMatchObject({ clientKind: 'WORKBUDDY_CLI', model: 'team-private-model_x9', reasoningEffort: 'medium' });
   }, 15_000);
 
   it('bounds create concurrency through keyboard arrows without spinner controls', async () => {
@@ -1458,15 +1489,22 @@ describe('ExecutorListPage', () => {
 
   // 数据库里的默认启动配置：Qoder 系四个值齐全，其余客户端只落记忆模式
   function defaultLaunchConfig(clientKind: string): SeededLaunchConfig {
-    return isQoderClientKind(clientKind)
-      ? {
+    if (isQoderClientKind(clientKind)) {
+      return {
         memoryMode: 'platform', model: 'auto', reasoningEffort: 'medium',
         contextWindow: '260000', version: 1,
-      }
-      : {
-        memoryMode: 'platform', model: null, reasoningEffort: null,
+      };
+    }
+    if (clientKind === 'WORKBUDDY_CLI') {
+      return {
+        memoryMode: 'platform', model: 'auto', reasoningEffort: 'medium',
         contextWindow: null, version: 1,
       };
+    }
+    return {
+      memoryMode: 'platform', model: null, reasoningEffort: null,
+      contextWindow: null, version: 1,
+    };
   }
 
   // config 传 null 表示数据库里没有配置，用来覆盖「未配置」分支
@@ -2341,7 +2379,11 @@ describe('ExecutorListPage', () => {
   }
 
   function selectedValue(selector: HTMLElement): string | null {
-    return selector.querySelector('.ant-select-selection-item')?.textContent ?? null;
+    // Select shows the chosen label in .ant-select-selection-item; AutoComplete (WorkBuddy free-form model)
+    // keeps the value inside the search input instead.
+    return selector.querySelector('.ant-select-selection-item')?.textContent
+      ?? (selector.querySelector('input.ant-select-selection-search-input') as HTMLInputElement | null)?.value
+      ?? null;
   }
 
   // 创建链路要跑完「表单交互 -> 创建请求 -> 两个弹窗断言」，并行跑全量或开启覆盖率插桩时
@@ -3030,6 +3072,47 @@ describe('ExecutorListPage', () => {
     expect(putBody).not.toHaveProperty('model');
     expect(putBody).not.toHaveProperty('reasoningEffort');
     expect(putBody).not.toHaveProperty('contextWindow');
+  });
+
+  // WorkBuddy CLI：启动参数弹窗回填并保存模型与推理强度，不渲染/不提交上下文窗口
+  it('backfills and persists model and reasoning effort for a WorkBuddy CLI executor without a context window', async () => {
+    const user = userEvent.setup();
+    const writeText = mockClipboardWrite();
+    serveExecutor({ clientKind: 'WORKBUDDY_CLI' }, { model: 'glm-5.1', reasoningEffort: 'high', version: 2 });
+    renderPage();
+
+    await expandAgentGroup(user, 'A（未编队）');
+    await user.click(await screen.findByRole('button', { name: /启动命令/ }));
+    const dialog = await findModalByTitle('启动命令 · dev-machine-01');
+
+    await waitFor(() => expect(previewedCommand(dialog))
+      .toContain('--provider workbuddy --memory-mode platform --model glm-5.1 --reasoning-effort high'));
+    expect(previewedCommand(dialog)).not.toContain('--context-window');
+    expect(within(dialog).getByText('模型')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Qoder 模型')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('上下文窗口')).not.toBeInTheDocument();
+    expect(selectedValue(formItemSelect(dialog, '模型'))).toBe('glm-5.1');
+    expect(selectedValue(formItemSelect(dialog, '推理强度'))).toBe('高');
+
+    // 换模型保留已选推理强度；随后把推理强度调到 WorkBuddy 独有的 minimal
+    await selectInForm(user, dialog, '模型', 'kimi-k2.5');
+    await waitFor(() => expect(previewedCommand(dialog))
+      .toContain('--model kimi-k2.5 --reasoning-effort high'));
+    await selectInForm(user, dialog, '推理强度', '极低');
+    await waitFor(() => expect(previewedCommand(dialog))
+      .toContain('--model kimi-k2.5 --reasoning-effort minimal'));
+
+    await user.click(within(dialog).getByRole('button', { name: '复制启动命令' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const cmd = previewedCommand({ textContent: writeText.mock.calls[0][0] } as HTMLElement);
+    expect(cmd).toContain('--provider workbuddy');
+    expect(cmd).toContain('--model kimi-k2.5');
+    expect(cmd).toContain('--reasoning-effort minimal');
+    expect(cmd).not.toContain('--context-window');
+    expect(launchConfigUpdatesFor(10000)[0]).toMatchObject({
+      memoryMode: 'platform', model: 'kimi-k2.5', reasoningEffort: 'minimal', version: 2,
+    });
+    expect(launchConfigUpdatesFor(10000)[0]).not.toHaveProperty('contextWindow');
   });
 
   // 读不到数据库配置（例如执行器已被删除）时不得生成命令，也不能回退浏览器偏好或默认值
