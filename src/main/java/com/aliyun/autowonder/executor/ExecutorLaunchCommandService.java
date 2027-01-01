@@ -36,6 +36,12 @@ public class ExecutorLaunchCommandService {
     public static final String SHELL_POWERSHELL = "powershell";
     /** Stand-in for the connection token in previews handed to MCP callers; obviously not a secret. */
     public static final String REDACTED_TOKEN_PLACEHOLDER = "<executor-token>";
+    /**
+     * npm spec of the multi-CLI executor runtime used for WorkBuddy CLI executors (the official
+     * {@code @alicloud/autowonder} runtime only launches Qoder-family CLIs). Override with
+     * {@code autowonder.executor.workbuddy-runtime-spec} when hosting it under another package name/tarball.
+     */
+    public static final String DEFAULT_WORKBUDDY_RUNTIME_SPEC = "autowonder-cli-executor";
 
     private static final String WS_PATH = "/ws/executor";
     private static final Pattern SAFE_SHELL_ARG = Pattern.compile("^[A-Za-z0-9_@%+=:,./-]+$");
@@ -46,12 +52,22 @@ public class ExecutorLaunchCommandService {
     private final PlatformBrandingService brandingService;
     private final ExecutorService executorService;
     private final ExecutorLaunchConfigService launchConfigService;
+    private final String workbuddyRuntimeSpec;
 
     public ExecutorLaunchCommandService(PlatformBrandingService brandingService, ExecutorService executorService,
             ExecutorLaunchConfigService launchConfigService) {
+        this(brandingService, executorService, launchConfigService, DEFAULT_WORKBUDDY_RUNTIME_SPEC);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ExecutorLaunchCommandService(PlatformBrandingService brandingService, ExecutorService executorService,
+            ExecutorLaunchConfigService launchConfigService,
+            @org.springframework.beans.factory.annotation.Value("${autowonder.executor.workbuddy-runtime-spec:" + DEFAULT_WORKBUDDY_RUNTIME_SPEC + "}") String workbuddyRuntimeSpec) {
         this.brandingService = brandingService;
         this.executorService = executorService;
         this.launchConfigService = launchConfigService;
+        this.workbuddyRuntimeSpec = workbuddyRuntimeSpec == null || workbuddyRuntimeSpec.isBlank()
+                ? DEFAULT_WORKBUDDY_RUNTIME_SPEC : workbuddyRuntimeSpec.trim();
     }
 
     /**
@@ -172,9 +188,12 @@ public class ExecutorLaunchCommandService {
         String wsUrl = buildWsUrl(publicBaseUrl);
         String provider = ExecutorLaunchOptionsService.resolveProvider(clientKind);
         boolean qoderFamily = ExecutorLaunchOptionsService.isQoderFamily(provider);
+        boolean workbuddy = ExecutorLaunchOptionsService.PROVIDER_WORKBUDDY.equals(provider);
+        // WorkBuddy CLI 由平台内的多 CLI 运行时（executor-runtime）拉起，不走只认 qoder/qodercn 的官方 runtime。
+        String runtimeSpec = workbuddy ? workbuddyRuntimeSpec : RuntimeNpmPackage.spec(runtimeVersion);
 
         List<String> argv = new ArrayList<>(List.of(
-                "npx", "-y", RuntimeNpmPackage.spec(runtimeVersion), "connect",
+                "npx", "-y", runtimeSpec, "connect",
                 "--ws-url", wsUrl,
                 "--token", token,
                 "--executor-id", String.valueOf(executorId),
@@ -214,7 +233,7 @@ public class ExecutorLaunchCommandService {
         vo.setReasoningEffort(qoderFamily ? reasoningEffort : null);
         vo.setContextWindow(qoderFamily ? contextWindow : null);
         vo.setWsUrl(wsUrl);
-        vo.setRuntimeVersion(runtimeVersion);
+        vo.setRuntimeVersion(workbuddy ? null : runtimeVersion);
         vo.setWorkspaceRoot(config.workspaceRoot);
         vo.setDaemonName(config.daemonName);
         vo.setOs(resolvedOs);

@@ -1,11 +1,14 @@
 # 多 CLI 支持说明（Qoder CLI / WorkBuddy CLI）
 
-本次扩展在保留 Qoder CLI 现有行为不变的前提下，让平台侧支持 WorkBuddy CLI（WorkBuddy 安装目录内置的
-`codebuddy` CLI）。改动分为两层：
+本次扩展在保留 Qoder CLI 现有行为不变的前提下，让平台侧与执行器 runtime 都支持 WorkBuddy CLI（WorkBuddy
+安装目录内置的 `codebuddy` CLI）。改动分为三层：
 
-1. **执行器（dispatch 任务）**：新增客户端类型 `WORKBUDDY_CLI` / provider `workbuddy`，平台可创建该类型执行器、
-   保存启动配置并生成启动命令。执行器 runtime 需要支持 `--provider workbuddy` 后即可端到端执行任务。
-2. **平台内置 `CliExecutor`（平台自身的 AI 辅助功能调用本地 CLI）**：从只支持 `claude` 扩展为可配置
+1. **执行器（dispatch 任务，平台侧）**：新增客户端类型 `WORKBUDDY_CLI` / provider `workbuddy`，平台可创建该类型
+   执行器、保存启动配置并生成启动命令。
+2. **执行器 runtime（`executor-runtime/`）**：新增多 CLI 执行器 `autowonder-cli-executor`，支持
+   `--provider workbuddy` 拉起 WorkBuddy 内置 `codebuddy` 执行任务；Qoder 系执行器仍使用官方
+   `@alicloud/autowonder` runtime。
+3. **平台内置 `CliExecutor`（平台自身的 AI 辅助功能调用本地 CLI）**：从只支持 `claude` 扩展为可配置
    `claude` / `qoder` / `qoder-cn` / `workbuddy`。
 
 ## 1. 执行器客户端类型
@@ -19,10 +22,11 @@
 `WORKBUDDY_CLI` 的启动配置只保存 `memoryMode`、`maxConcurrentDispatches`、`runtimeVersion`、`workspaceRoot`、
 `daemonName`、`debug`；不提交 Qoder 专属的 `model` / `reasoningEffort` / `contextWindow`，也不查询 Qoder 模型目录。
 
-生成的启动命令沿用同一 runtime 包，provider 为 `workbuddy`：
+生成的启动命令使用平台随附的多 CLI 执行器 runtime（`executor-runtime/`，npm 包名 `autowonder-cli-executor`），
+provider 为 `workbuddy`：
 
 ```bash
-npx -y @alicloud/autowonder@<runtimeVersion> connect \
+npx -y autowonder-cli-executor connect \
   --ws-url wss://<host>/ws/executor \
   --token <executor-token> \
   --executor-id <id> \
@@ -31,9 +35,18 @@ npx -y @alicloud/autowonder@<runtimeVersion> connect \
   --max-tasks 10
 ```
 
-> 说明：当前官方 runtime（`@alicloud/autowonder` 的 launcher 与闭源 Go daemon）只接受 `qoder` / `qodercn`。
-> 要真正用 WorkBuddy CLI 执行任务，需要 runtime 侧放开 provider 校验并以 headless 模式拉起 WorkBuddy 内置
-> `codebuddy` CLI。
+> 说明：官方 runtime（`@alicloud/autowonder` 的 launcher 与闭源 Go daemon）只接受 `qoder` / `qodercn`，
+> 因此 Qoder 系执行器保持原官方 runtime 与版本策略不变；`WORKBUDDY_CLI` 执行器走 `executor-runtime/`。
+> runtime 包 spec 可用 `autowonder.executor.workbuddy-runtime-spec` 覆盖（默认 `autowonder-cli-executor`，
+> 可配置为私有 registry 上的包名/版本或可被 `npx` 解析的本地 tarball 路径）：
+>
+> ```yaml
+> autowonder:
+>   executor:
+>     workbuddy-runtime-spec: autowonder-cli-executor
+> ```
+>
+> 此时 `ExecutorLaunchCommandVO.runtimeVersion` 对 WorkBuddy 执行器为 `null`（不绑定官方 runtime 版本）。
 
 ### WorkBuddy CLI 位置
 
@@ -50,7 +63,39 @@ MCP 工具 `autowonder.list_executor_client_kinds`、`autowonder.create_executor
 `autowonder.get_executor_launch_options` 与 `autowonder.update_executor_launch_config` 的 `clientKind`
 枚举同步包含 `WORKBUDDY_CLI`；`get_executor_launch_options` 对 `WORKBUDDY_CLI` 返回空的模型列表与空模型默认值。
 
-## 2. 平台内置 CliExecutor
+## 2. 执行器 runtime（executor-runtime）
+
+`executor-runtime/` 是基于开源执行器 awce 0.3.2（MIT）改造的多 CLI 执行器，npm 包名 `autowonder-cli-executor`，
+与平台执行器 WebSocket 协议完全兼容（`TASK_DISPATCH/ACK/PROGRESS/RESULT/HANDOFF`、检查点、心跳库存）。
+
+- 支持的 provider：`claude`（默认）、`qoder`、`qoder-cn`、`workbuddy`。
+- CLI 入口与平台生成的启动命令一致：`connect --ws-url --token --executor-id --provider --memory-mode --max-tasks
+  [--model] [--workspace-root] [--name] [--debug]`；同时支持 `AWCE_*` 环境变量回退。
+- 各 provider 的 CLI 参数差异：`claude`/`workbuddy` 用 `--allowedTools`，`qoder`/`qoder-cn` 用 `--allowed-tools`；
+  均使用 `-p <prompt> --mcp-config <path> --permission-mode bypassPermissions --output-format stream-json --verbose`，
+  按需追加 `--resume`、`--model`。
+- WorkBuddy CLI 探测顺序与 `CliExecutor` 一致（参数/环境变量 → PATH → 安装目录，Windows 取最新 `versions/<ver>`），
+  Node shebang 脚本通过 `node <script>` 启动，Windows `.cmd/.bat` 通过 `cmd /c` 启动。
+- 任务包解压按 `python3` → `python` → `unzip` → `tar` 依次回退，覆盖无 Python 的 Windows 环境。
+
+构建与验证：
+
+```bash
+cd executor-runtime
+npm install
+npm test        # tsc 构建 + node --test（CLI 解析、provider 矩阵、WorkBuddy 定位、runner 冒烟）
+```
+
+本地直接启动（替代 npx 包名）：
+
+```bash
+node executor-runtime/dist/main.js connect --ws-url ws://127.0.0.1:7001/ws/executor \
+  --executor-id 9 --token exec_xxx --provider workbuddy --max-tasks 10 --workspace-root /tmp/aw-runs
+```
+
+详细参数表、Known limitations 见 `executor-runtime/README.md`。
+
+## 3. 平台内置 CliExecutor
 
 配置项（均可选，未配置时保持原有 `claude` 行为）：
 

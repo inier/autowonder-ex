@@ -652,18 +652,37 @@ class ExecutorLaunchCommandServiceTest {
 
         assertEquals("WORKBUDDY_CLI", vo.getClientKind());
         assertEquals("workbuddy", vo.getProvider());
-        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
+        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y autowonder-cli-executor connect"
                 + " --ws-url " + WS_URL
                 + " --token awexec_plain"
                 + " --executor-id 9"
                 + " --provider workbuddy"
                 + " --memory-mode platform --max-tasks 10", vo.getCommand());
+        assertNull(vo.getRuntimeVersion());
         assertFalse(vo.getCommand().contains("--model"));
         assertFalse(vo.getCommand().contains("--reasoning-effort"));
         assertFalse(vo.getCommand().contains("--context-window"));
         assertNull(vo.getModel());
         assertNull(vo.getReasoningEffort());
         assertNull(vo.getContextWindow());
+    }
+
+    @Test
+    void workBuddyCliUsesTheConfiguredMultiCliRuntimeSpecWhileQoderKeepsTheOfficialRuntime() {
+        ExecutorLaunchCommandService customRuntime =
+                new ExecutorLaunchCommandService(brandingService, null, null, "/opt/tools/autowonder-cli-executor.tgz");
+
+        ExecutorLaunchCommandVO workbuddy = customRuntime.buildAt("awexec_plain", 9L, "WORKBUDDY_CLI",
+                "platform", null, null, null, "posix", false, null);
+        assertTrue(workbuddy.getCommand().startsWith("NODE_USE_SYSTEM_CA=1 npx -y /opt/tools/autowonder-cli-executor.tgz connect "),
+                workbuddy.getCommand());
+        assertTrue(workbuddy.getCommand().contains(" --provider workbuddy"));
+
+        ExecutorLaunchCommandVO qoder = customRuntime.buildAt("awexec_plain", 9L, "QODER_CLI",
+                "platform", "auto", "medium", "260000", "posix", false, null);
+        assertTrue(qoder.getCommand().contains("npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect "),
+                qoder.getCommand());
+        assertEquals(RUNTIME_VERSION, qoder.getRuntimeVersion());
     }
 
     private ExecutorLaunchCommandVO build(String token, String clientKind, String memoryMode, String model,

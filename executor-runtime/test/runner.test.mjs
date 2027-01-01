@@ -1,0 +1,65 @@
+// Runner integration test: a fake node-script engine emits Claude-Code-compatible
+// stream-json events, proving provider wiring end to end without a real CLI.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runAgent } from '../dist/runner.js';
+
+test('runAgent launches the WorkBuddy engine through node and parses stream-json', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aw-runner-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const argsFile = join(dir, 'args.json');
+  const fakeCli = join(dir, 'codebuddy');
+  writeFileSync(fakeCli, `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.writeFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify(process.argv.slice(2)));
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-abc' }));
+console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'working on it' }] } }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'all done', is_error: false }));
+`, 'utf8');
+
+  const artifactsDir = join(dir, 'artifacts');
+  mkdirSync(artifactsDir, { recursive: true });
+  const capsule = {
+    root: dir, sessionDir: dir, packageDir: join(dir, 'package'), workspaceDir: join(dir, 'workspace'),
+    artifactsDir, manifest: { schemaVersion: 'autoWonder.taskPackage.v1', packageId: 'p', tenantId: '1', workitemId: '2', dispatchId: '3', attempt: 1 },
+  };
+  const progress = [];
+  const sessionIds = [];
+  const result = await runAgent(capsule, 'finish the task', {
+    provider: 'workbuddy',
+    agentBin: fakeCli,
+    nodeBinary: process.execPath,
+    agentModel: 'glm-5.0',
+    mcpConfigPath: join(dir, 'mcp.config.json'),
+    timeoutMs: 10_000,
+    onProgress: (summary) => progress.push(summary),
+    resumeSessionId: 'prev-session',
+    onSessionId: (id) => sessionIds.push(id),
+    pauseSignal: undefined,
+    platform: process.platform,
+    env: { ...process.env, FAKE_ARGS_FILE: argsFile },
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(result.sessionId, 'sess-abc');
+  assert.equal(result.paused, false);
+  assert.match(result.summary, /all done/);
+  assert.deepEqual(sessionIds, ['sess-abc']);
+  assert.ok(progress.some((line) => line.startsWith('agent.started provider=workbuddy bin=')));
+  assert.ok(progress.some((line) => line.startsWith('agent.turn working on it')));
+
+  const argv = JSON.parse(readFileSync(argsFile, 'utf8'));
+  assert.equal(argv[0], '-p');
+  assert.equal(argv[1], 'finish the task');
+  assert.ok(argv.includes('--mcp-config'));
+  assert.ok(argv.includes('--allowedTools'));
+  assert.ok(!argv.includes('--allowed-tools'));
+  assert.ok(argv.includes('--output-format'));
+  assert.ok(argv.includes('stream-json'));
+  assert.deepEqual(argv.slice(-4), ['--resume', 'prev-session', '--model', 'glm-5.0']);
+});
