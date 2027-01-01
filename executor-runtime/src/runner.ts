@@ -143,26 +143,47 @@ export async function runAgent(capsule: Capsule, prompt: string, options: Runner
   });
   const { command, args } = invocation;
 
-  options.onProgress(
-    `agent.started provider=${options.provider} bin=${command} model=${options.agentModel ?? 'default'}`
-    + (options.reasoningEffort ? ` effort=${options.reasoningEffort}` : '')
-    + (options.resumeSessionId ? ` resume=${options.resumeSessionId}` : ''));
+  const baseEnv = options.env ?? process.env;
+  const agentEnv: NodeJS.ProcessEnv = {
+    ...sanitizeAgentEnv(baseEnv),
+    NO_COLOR: '1',
+    // The headless engine does not need an interactive shell snapshot; its
+    // warmup can hang indefinitely when the runtime itself was launched from
+    // a desktop agent session (observed: CLI stops right after "Shell
+    // snapshot warmup scheduled", exit 0 with zero I/O minutes later).
+    CODEBUDDY_DISABLE_SHELL_SNAPSHOT: '1',
+    ...(options.provider === 'workbuddy' && !baseEnv.CODEBUDDY_FORCE_LITE_WB_BUNDLE
+      ? workbuddyLiteBundleEnv(command, args, options.nodeBinary)
+      : {}),
+  };
 
+  // Warm-up spawn: the host sandbox's process supervision behaves
+  // nondeterministically for children of long-lived runtimes (observed under a
+  // desktop agent session: the real headless run dies instantly with exit 5
+  // and no output, or exits 0 within ~2s without ever initializing). The CLI's
+  // `--version` fast path primes the bundle compile cache, the per-workspace
+  // log directory and the sandbox registration for THIS parent process and
+  // empirically stabilizes the real spawn that follows. Best-effort only.
+  try {
+    await new Promise<void>((resolve) => {
+      const warm: import('node:child_process').ChildProcess = spawn(
+        command === 'node' ? process.execPath : command,
+        command === 'node' ? [String(args[0] ?? ''), '--version'] : ['--version'],
+        { cwd: capsule.root, env: agentEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      const t = setTimeout(() => { try { warm.kill(); } catch { /* ignore */ } resolve(); }, 15_000);
+      warm.on('close', () => { clearTimeout(t); resolve(); });
+      warm.on('error', () => { clearTimeout(t); resolve(); });
+    });
+    options.onProgress('agent.warmup version-probe done');
+  } catch { /* warm-up must never block dispatch */ }
 
   return await new Promise<RunnerResult>((resolve) => {
-    const baseEnv = options.env ?? process.env;
-    const childEnv: NodeJS.ProcessEnv = {
-      ...sanitizeAgentEnv(baseEnv),
-      NO_COLOR: '1',
-      // The headless engine does not need an interactive shell snapshot; its
-      // warmup can hang indefinitely when the runtime itself was launched from
-      // a desktop agent session (observed: CLI stops right after "Shell
-      // snapshot warmup scheduled", exit 0 with zero I/O minutes later).
-      CODEBUDDY_DISABLE_SHELL_SNAPSHOT: '1',
-      ...(options.provider === 'workbuddy' && !baseEnv.CODEBUDDY_FORCE_LITE_WB_BUNDLE
-        ? workbuddyLiteBundleEnv(command, args, options.nodeBinary)
-        : {}),
-    };
+    const childEnv = agentEnv;
+    options.onProgress(
+      `agent.started provider=${options.provider} bin=${command} model=${options.agentModel ?? 'default'}`
+      + (options.reasoningEffort ? ` effort=${options.reasoningEffort}` : '')
+      + (options.resumeSessionId ? ` resume=${options.resumeSessionId}` : ''));
+
     // When the engine is launched through a bare "node" command, resolve it to
     // the exact interpreter hosting this runtime: a bare "node" would go through
     // PATH, which a desktop-launched runtime may point at the sandbox shim stubs

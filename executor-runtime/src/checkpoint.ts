@@ -59,16 +59,32 @@ export async function uploadCheckpoint(
     Buffer.from(`\r\n--${boundary}--\r\n`),
   ]);
 
-  const response = await fetch(`${httpBase}${frame.checkpointUploadPath}?${params.toString()}`, {
-    method: 'POST',
-    headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
-    body: new Uint8Array(body),
-  });
-  if (!response.ok) {
-    throw new Error(`checkpoint upload failed: HTTP ${response.status} ${await response.text()}`);
+  // Transient platform hiccups (e.g. HTTP 503 from an overloaded gateway)
+  // previously killed otherwise-successful runs; retry a few times before
+  // giving up. 409 (identity conflict) is a real error and is not retried.
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+    let response: Response;
+    try {
+      response = await fetch(`${httpBase}${frame.checkpointUploadPath}?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+        body: new Uint8Array(body),
+      });
+    } catch (error) {
+      lastError = error; // network-level failure: retry
+      continue;
+    }
+    if (response.ok) {
+      const receipt = JSON.parse(await response.text()) as CheckpointReceipt;
+      return receipt;
+    }
+    const detail = `checkpoint upload failed: HTTP ${response.status} ${await response.text()}`;
+    if (response.status === 409) throw new Error(detail);
+    lastError = new Error(detail); // 5xx/429: retry
   }
-  const receipt = JSON.parse(await response.text()) as CheckpointReceipt;
-  return receipt;
+  throw lastError instanceof Error ? lastError : new Error('checkpoint upload failed');
 }
 
 /** Download and sha256-verify a resume checkpoint referenced by a dispatch frame. */

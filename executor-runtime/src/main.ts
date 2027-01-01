@@ -34,6 +34,31 @@ function makeLogger(threshold: 'debug' | 'info' | 'warn' | 'error'): Log {
 
 const AWCE_VERSION = RUNTIME_VERSION;
 
+/** Diagnostic: spawn a trivial child and record its exit — isolates "children of
+ *  this runtime process die instantly" from pipeline-specific failures. */
+async function spawnChildProbe(label: string, log: Log): Promise<void> {
+  const dbgPath = process.env.AWCE_DEBUG_IO;
+  if (!dbgPath) return;
+  const { spawn } = await import('node:child_process');
+  const { appendFileSync } = await import('node:fs');
+  const t0 = Date.now();
+  await new Promise<void>((resolve) => {
+    const child = spawn(process.execPath, ['-v'], { cwd: process.cwd(), env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    child.stdout?.on('data', (d) => out += d);
+    child.stderr?.on('data', (d) => err += d);
+    child.on('close', (code) => {
+      try { appendFileSync(dbgPath, `[probe ${label}] exit=${code} ms=${Date.now() - t0} out=${out.trim().slice(0, 40)} err=${err.slice(0, 120)}\n`); } catch { /* ignore */ }
+      resolve();
+    });
+    child.on('error', (e) => {
+      try { appendFileSync(dbgPath, `[probe ${label}] error ${e.message}\n`); } catch { /* ignore */ }
+      resolve();
+    });
+  });
+  log('debug', `child probe ${label} done`);
+}
+
 /** Dispatches already seen in this process — protocol requires idempotency by dispatchId. */
 const seenDispatches = new Set<number>();
 
@@ -63,12 +88,14 @@ async function handleDispatch(client: WsClient, config: AwceConfig, frame: TaskD
 
   try {
     stage(`dispatch received workitem=${frame.workitemId} attempt=${frame.attempt} policy(commit=${frame.allowCommit},push=${frame.allowPush},net=${frame.allowNetwork})`);
+    await spawnChildProbe(`P0-dispatch-received-d${frame.dispatchId}`, log);
     client.send({ type: 'TASK_ACK', dispatchId: frame.dispatchId });
 
     const capsule = await buildCapsule(frame, config.workspaceRoot, (m) => { stage(m); progress(`capsule ${m}`); },
       httpBase(config), config.executorToken);
     const mcpConfigPath = await writeMcpConfig(capsule, httpBase(config), frame.dispatchMcpToken);
     stage(`mcp-config ready (${mcpConfigPath})`);
+    await spawnChildProbe(`P1-capsule-ready-d${frame.dispatchId}`, log);
 
     // Resume context: a recovery dispatch carries the dead attempt's checkpoint
     // as FLAT wire fields (resumeCheckpointUrl/…, per TaskDispatchFrame.java).
@@ -104,6 +131,7 @@ async function handleDispatch(client: WsClient, config: AwceConfig, frame: TaskD
       activeStepId: String(frame.sdlcStepId),
       state: { phase: 'context-ready', attempt: frame.attempt, promptChars: prompt.length, resumed: Boolean(resumeNote) },
     }).then((r) => stage(`recovery checkpoint seq=${r.checkpointSeq} (${r.sizeBytes}B)`));
+    await spawnChildProbe(`P2-pre-agent-d${frame.dispatchId}`, log);
 
     const pauseController = new AbortController();
     pauseControllers.set(frame.dispatchId, pauseController);
@@ -134,6 +162,19 @@ async function handleDispatch(client: WsClient, config: AwceConfig, frame: TaskD
     // session — continuity then comes from the injected checkpoint text.
     if (frame.resumeSessionId) stage(`native session resume: ${frame.resumeSessionId} (behavior=${frame.resumeSessionBehavior ?? '?'})`);
     let result = await runOnce(frame.resumeSessionId ?? undefined);
+    // Fast-fail guard: a child that dies instantly (exit 5, ~100ms) or exits
+    // 0 within seconds without ever producing output (both observed under
+    // restrictive host process supervision) is an environment hiccup, not a
+    // real agent verdict — settle briefly and retry with a fresh spawn.
+    const fastFail = (r: { success: boolean; paused: boolean; error?: string | undefined; summary: string }) =>
+      (!r.success && !r.paused && /agent exited \d+/.test(r.error ?? ''))
+      || (r.success && r.summary.startsWith('agent completed with no output'));
+    for (let retry = 0; retry < 2 && fastFail(result); retry++) {
+      stage(`agent fast-fail (${(result.error ?? result.summary).slice(0, 80)}); retrying in 3s (attempt ${retry + 2}/3)`);
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await spawnChildProbe(`P3-before-retry-${retry + 1}-d${frame.dispatchId}`, log);
+      result = await runOnce(undefined);
+    }
     if (frame.resumeSessionId && !result.success && !result.paused) {
       const resumeBroke = /conversation|session/i.test(`${result.error ?? ''}`);
       if (resumeBroke) {

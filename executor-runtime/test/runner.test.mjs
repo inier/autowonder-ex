@@ -7,6 +7,9 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgent, sanitizeAgentEnv } from '../dist/runner.js';
+import { unzipIntoJs } from '../dist/capsule.js';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
 
 /** The WorkBuddy desktop injects CODEBUDDY_FORCE_LITE_WB_BUNDLE into its own env; tests must decide it themselves. */
 function envWithoutLiteBundle(base) {
@@ -147,4 +150,71 @@ test('sanitizeAgentEnv strips host-session plumbing but keeps engine essentials'
   assert.equal(cleaned.CODEBUDDY_INTERNET_ENVIRONMENT, 'internal');
   assert.equal(cleaned.PATH, 'C://bin');
   assert.equal(cleaned.TEMP, 'C://Temp');
+});
+
+/** Build a minimal in-memory zip (store + deflate entries) for the JS extractor test. */
+function buildTestZip({ deflate = false } = {}) {
+  const { deflateRawSync } = require('node:zlib');
+  const files = [
+    { name: 'manifest.json', data: Buffer.from('{"schemaVersion":"autoWonder.taskPackage.v1"}', 'utf8') },
+    { name: 'nested/dir/开发工程师.txt', data: Buffer.from('non-ascii path ok\n', 'utf8') },
+  ];
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const file of files) {
+    const nameBytes = Buffer.from(file.name, 'utf8');
+    const payload = deflate ? deflateRawSync(file.data) : file.data;
+    const method = deflate ? 8 : 0;
+    const crc = require('node:zlib').crc32 ? require('node:zlib').crc32(file.data) >>> 0 : 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // UTF-8 name flag
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(payload.length, 18);
+    local.writeUInt32LE(file.data.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    locals.push(local, nameBytes, payload);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(payload.length, 20);
+    central.writeUInt32LE(file.data.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBytes);
+    offset += 30 + nameBytes.length + payload.length;
+  }
+  const centralStart = offset;
+  const centralBuf = Buffer.concat(centrals.map((b) => Buffer.isBuffer(b) ? b : Buffer.from(b)));
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(centralStart, 16);
+  return Buffer.concat([...locals, centralBuf, eocd].map((b) => Buffer.isBuffer(b) ? b : Buffer.from(b)));
+}
+
+test('unzipIntoJs extracts store and deflate archives in-process without child tools', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aw-unzip-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const useDeflate of [false, true]) {
+    const target = join(dir, useDeflate ? 'deflate' : 'store');
+    await unzipIntoJs(buildTestZip({ deflate: useDeflate }), target);
+    assert.equal(readFileSync(join(target, 'manifest.json'), 'utf8'), '{"schemaVersion":"autoWonder.taskPackage.v1"}');
+    assert.equal(readFileSync(join(target, 'nested', 'dir', '开发工程师.txt'), 'utf8'), 'non-ascii path ok\n');
+  }
+});
+
+test('unzipIntoJs rejects archives without a central directory', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aw-unzip-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await assert.rejects(() => unzipIntoJs(Buffer.from('not a zip at all'), dir), /end of central directory/);
 });

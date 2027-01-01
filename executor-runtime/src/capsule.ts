@@ -7,6 +7,65 @@ import { dirname, join } from 'node:path';
 import type { TaskDispatchFrame } from './frames.js';
 import { verifyDispatchSignature } from './signature.js';
 
+/**
+ * In-process zip extraction (no child process). Spawned extractor tools
+ * (python/tar/unzip) can fail under restrictive host process supervision
+ * with empty stderr, so the pure-JS path runs FIRST and external tools are
+ * only a fallback. Supports the store (0) and deflate (8) methods the
+ * platform emits; zip64 and encrypted archives are rejected explicitly.
+ * Correctness is guarded downstream by manifest sha256 verification.
+ */
+export async function unzipIntoJs(zipBytes: Buffer, targetDir: string): Promise<void> {
+  const { inflateRawSync } = await import('node:zlib');
+  const EOCD_SIG = 0x06054b50;
+  let eocd = -1;
+  for (let i = zipBytes.length - 22; i >= 0 && i >= zipBytes.length - 22 - 65535; i--) {
+    if (zipBytes.readUInt32LE(i) === EOCD_SIG) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('js-unzip: end of central directory not found');
+  const entryCount = zipBytes.readUInt16LE(eocd + 10);
+  const cdOffset = zipBytes.readUInt32LE(eocd + 16);
+  let p = cdOffset;
+  for (let n = 0; n < entryCount; n++) {
+    if (p + 46 > zipBytes.length || zipBytes.readUInt32LE(p) !== 0x02014b50) {
+      throw new Error(`js-unzip: bad central directory entry at offset ${p}`);
+    }
+    const flags = zipBytes.readUInt16LE(p + 8);
+    const method = zipBytes.readUInt16LE(p + 10);
+    const compSize = zipBytes.readUInt32LE(p + 20);
+    const nameLen = zipBytes.readUInt16LE(p + 28);
+    const extraLen = zipBytes.readUInt16LE(p + 30);
+    const commentLen = zipBytes.readUInt16LE(p + 32);
+    const localOffset = zipBytes.readUInt32LE(p + 42);
+    const name = zipBytes.toString('utf8', p + 46, p + 46 + nameLen);
+    if ((flags & 0x1) !== 0) throw new Error(`js-unzip: encrypted entry not supported: ${name}`);
+    if (compSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new Error(`js-unzip: zip64 not supported: ${name}`);
+    }
+    if (zipBytes.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw new Error(`js-unzip: bad local header for ${name}`);
+    }
+    const lNameLen = zipBytes.readUInt16LE(localOffset + 26);
+    const lExtraLen = zipBytes.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    const data = zipBytes.subarray(dataStart, dataStart + compSize);
+    const outPath = join(targetDir, name);
+    if (!outPath.startsWith(targetDir)) throw new Error(`js-unzip: path traversal in ${name}`);
+    if (name.endsWith('/')) {
+      await mkdir(outPath, { recursive: true });
+    } else {
+      const content = method === 0
+        ? Buffer.from(data)
+        : method === 8
+          ? inflateRawSync(data)
+          : (() => { throw new Error(`js-unzip: unsupported compression method ${method} for ${name}`); })();
+      await mkdir(dirname(outPath), { recursive: true });
+      await writeFile(outPath, content);
+    }
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+}
+
 export interface CapsuleManifest {
   readonly schemaVersion: string; // autoWonder.taskPackage.v1
   readonly packageId: string;
@@ -57,21 +116,21 @@ async function unzipIntoOnce(zipBytes: Buffer, targetDir: string): Promise<void>
   writeFileSync(tmpZip, zipBytes);
   try {
     // Task packages may contain non-ASCII paths (e.g. teammates/开发工程师/…).
-    // macOS's bundled Info-ZIP `unzip` mishandles UTF-8 entry names ("Illegal
-    // byte sequence"), so prefer Python's zipfile (correct EFS handling);
-    // fall back to `unzip`, then bsdtar (ships with Windows 10+) so a fresh
-    // Windows machine without Python can still run the executor.
-    const attempts: Array<{ command: string; args: string[] }> = [
-      { command: 'python3', args: ['-m', 'zipfile', '-e', tmpZip, targetDir] },
-      { command: 'python', args: ['-m', 'zipfile', '-e', tmpZip, targetDir] },
-      { command: 'unzip', args: ['-o', '-q', tmpZip, '-d', targetDir] },
-      { command: 'tar', args: ['-xf', tmpZip, '-C', targetDir] },
+    // The in-process JS extractor runs first (no child process, correct EFS
+    // handling); spawned tools remain as fallbacks: Python's zipfile, then
+    // `unzip`, then bsdtar (ships with Windows 10+).
+    const attempts: Array<{ label: string; run: () => Promise<unknown> }> = [
+      { label: 'js', run: () => unzipIntoJs(zipBytes, targetDir) },
+      { label: 'python3', run: () => run('python3', ['-m', 'zipfile', '-e', tmpZip, targetDir]) },
+      { label: 'python', run: () => run('python', ['-m', 'zipfile', '-e', tmpZip, targetDir]) },
+      { label: 'unzip', run: () => run('unzip', ['-o', '-q', tmpZip, '-d', targetDir]) },
+      { label: 'tar', run: () => run('tar', ['-xf', tmpZip, '-C', targetDir]) },
     ];
     let lastError: unknown;
     let extracted = false;
     for (const attempt of attempts) {
       try {
-        await run(attempt.command, attempt.args);
+        await attempt.run();
         extracted = true;
         break;
       } catch (error) {
@@ -83,7 +142,7 @@ async function unzipIntoOnce(zipBytes: Buffer, targetDir: string): Promise<void>
             ? `${error.message} code=${execErr.code ?? '?'}\nstdout=${execErr.stdout ?? ''}\nstderr=${execErr.stderr ?? ''}`
             : String(error);
           try {
-            appendFileSync(dbg, `[unzip ${attempt.command}] ${detail}\n`);
+            appendFileSync(dbg, `[unzip ${attempt.label}] ${detail}\n`);
             const keepZip = dbg.replace(/\.log$/, '-last-zip.bin');
             appendFileSync(keepZip, Buffer.concat([Buffer.from(`\n[${new Date().toISOString()}] zip len=${zipBytes.length} head=${zipBytes.subarray(0, 8).toString('hex')}\n`), zipBytes]));
           } catch { /* ignore */ }
